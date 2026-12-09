@@ -20,11 +20,11 @@ const EXPECTED_TOOLS = [
   "mark_claim", "mark_reply", "board_add_note", "board_add_card", "board_connect", "board_place_row",
   "board_update_note", "board_remove_card", "concept_request",
   "story_outline", "story_read_passage", "story_search", "story_pacing", "story_sample_transcripts", "story_simulate", "voice_read",
-  "story_rename_passage", "story_delete_passage", "story_batch_edit", "voice_note", "writing_request",
+  "story_rename_passage", "story_delete_passage", "story_batch_edit", "voice_note", "writing_request", "asset_request",
 ]
 
 describe("river-mcp over stdio", () => {
-  it("lists the 44 tools with the loop in its instructions, and answers in text only", { timeout: 60_000 }, async () => {
+  it("lists the 45 tools with the loop in its instructions, and answers in text only", { timeout: 60_000 }, async () => {
     const root = mkdtempSync(join(tmpdir(), "river-mcp-e2e-"))
     cpSync(example, root, { recursive: true })
     // tsx lives in the repo root node_modules, so run from there.
@@ -43,8 +43,8 @@ describe("river-mcp over stdio", () => {
       const instructions = client.getInstructions() ?? ""
       expect(instructions).toMatch(/marks_open[\s\S]*mark_claim[\s\S]*answers: <markId>[\s\S]*mark_reply[\s\S]*concept_request/)
       expect(instructions.length).toBeLessThan(1500)
-      expect(tools).toHaveLength(44)
-      for (const name of ["writing_request", "voice_read", "story_outline", "story_batch_edit", "story_sample_transcripts"]) expect(instructions, name).toContain(name)
+      expect(tools).toHaveLength(45)
+      for (const name of ["writing_request", "asset_request", "voice_read", "story_outline", "story_batch_edit", "story_sample_transcripts"]) expect(instructions, name).toContain(name)
       // The edit list of story_batch_edit reaches the client as a schema it can fill in: one object shape per op.
       const batch = tools.find((t) => t.name === "story_batch_edit")!.inputSchema.properties?.["edits"] as { items?: unknown } | undefined
       expect(JSON.stringify(batch?.items)).toMatch(/"write"[\s\S]*"add"[\s\S]*"rename"[\s\S]*"delete"/)

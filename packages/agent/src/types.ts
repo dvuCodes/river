@@ -173,6 +173,7 @@ export const WRITE_TOOLS = [
   "voice_note",
   "writing_request",
   "writing_write",
+  "asset_request",
 ] as const
 
 export type RiverToolName = (typeof READ_TOOLS)[number] | (typeof WRITE_TOOLS)[number]

@@ -1,7 +1,7 @@
 import { existsSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
-import { launchConceptJob, launchWritingJob } from "../src/jobs"
+import { launchAssetJob, launchConceptJob, launchWritingJob } from "../src/jobs"
 import { tempProject } from "./helpers"
 
 let root: string | undefined
@@ -26,5 +26,26 @@ describe("launchWritingJob", () => {
     await expect(launch).rejects.toThrow(/river: the writing job did not start \(exit \d+\):\n\s*\S/)
     expect(existsSync(join(root, ".river", "logs", "j_launch02.log"))).toBe(true)
     expect(existsSync(join(root, ".river", "jobs", "j_launch02.json"))).toBe(false)
+  })
+})
+
+describe("launchAssetJob", () => {
+  it("runs the asset-job runner and passes values starting with '-'", { timeout: 60_000 }, async () => {
+    root = tempProject()
+    const launch = launchAssetJob({
+      root,
+      board: "-x",
+      markId: "-m",
+      jobId: "j_launch03",
+      by: "claude-code",
+      provider: "gemini",
+      model: "gemini-nano-banana-3",
+      count: 2,
+      aspectRatio: "16:9",
+      size: "1K",
+      background: "transparent",
+    })
+    await expect(launch).rejects.toThrow(/river: the asset job did not start \(exit 1\):\nriver asset-job: river: no mark -m on board -x/)
+    expect(existsSync(join(root, ".river", "logs", "j_launch03.log"))).toBe(true)
   })
 })
