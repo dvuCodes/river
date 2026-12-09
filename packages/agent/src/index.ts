@@ -90,5 +90,23 @@ export {
   type DirectAssetRequest,
   type DirectAssetResult,
 } from "./asset-jobs"
+export {
+  deleteAssetSession,
+  generateStudioTurn,
+  listAssetSessions,
+  listProjectAssetFiles,
+  loadAssetSession,
+  readStudioTurnSvg,
+  saveStudioTurnToProject,
+  studioSessionDir,
+  studioSessionJsonPath,
+  studioTurnFilePath,
+  updateStudioTurnSvg,
+  type AssetStudioSession,
+  type AssetStudioTurn,
+  type ProjectAssetFile,
+  type StudioGenerateRequest,
+  type StudioTurnExportResult,
+} from "./asset-studio"
 export * from "./image/index"
 export { applyStoryEdits, newPassage, touchedPassages, StoryEditSchema, StoryEditsSchema, type StoryEdit } from "./story-edits"

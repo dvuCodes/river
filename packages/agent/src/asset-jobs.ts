@@ -2,6 +2,8 @@ import { createHash } from "node:crypto"
 import { access, mkdir, readFile, rename, rm, rmdir, stat, writeFile } from "node:fs/promises"
 import path from "node:path"
 import {
+  ASSET_CATEGORIES,
+  ASSET_OUTPUT_FORMATS,
   ASSET_ROLE,
   ASSET_VARIANTS,
   DEFAULT_ASSETS_DIR,
@@ -19,6 +21,7 @@ import {
   cardImageFile,
   checkpoint,
   defaultAssetPath,
+  formatToMime,
   frameCardFiles,
   gitTop,
   imageSizeFromBytes,
@@ -30,7 +33,9 @@ import {
   loadProject,
   mapLimit,
   mimeForExt,
+  mimeToFormat,
   newBoardId,
+  normalizeHexColor,
   normalizeRel,
   occupiedRects,
   placeRow,
@@ -38,7 +43,11 @@ import {
   safePath,
   saveCard,
   saveEdge,
+  type AssetCategory,
+  type AssetColorFontControl,
   type AssetGenSpec,
+  type AssetOutputFormat,
+  type AssetSceneEffects,
   type Board,
   type Card,
   type ImageAspectRatio,
@@ -103,6 +112,11 @@ export interface AssetJobSettings {
   aspectRatio?: ImageAspectRatio
   size?: ImageSizePreset
   background?: ImageBackground
+  format?: AssetOutputFormat
+  category?: AssetCategory
+  svgLayers?: boolean
+  colorFont?: AssetColorFontControl
+  sceneEffects?: AssetSceneEffects
   targetDir?: string
 }
 
@@ -152,6 +166,11 @@ interface ResolvedAssetConfig {
   aspectRatio: ImageAspectRatio
   size: ImageSizePreset
   background: ImageBackground
+  format: AssetOutputFormat
+  svgLayers: boolean
+  category?: AssetCategory
+  colorFont?: AssetColorFontControl
+  sceneEffects?: AssetSceneEffects
   targetDir: string
   maxReferences: number
 }
@@ -168,6 +187,42 @@ async function writeBytesAtomic(file: string, bytes: Uint8Array): Promise<void> 
   const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${Date.now()}.tmp`)
   await writeFile(tmp, bytes)
   await rename(tmp, file)
+}
+
+function cleanColorFont(raw?: AssetColorFontControl, cfg?: Project["manifest"]["imageGen"]): AssetColorFontControl | undefined {
+  const rawPalette = raw?.palette ?? cfg?.palette
+  const palette = rawPalette
+    ?.map((c) => normalizeHexColor(c))
+    .filter((c): c is string => Boolean(c))
+    .slice(0, 12)
+  const rawOutline = raw?.outlineColor ?? cfg?.outlineColor
+  const outlineColor = rawOutline ? normalizeHexColor(rawOutline) : undefined
+  const fontFamily = (raw?.fontFamily ?? cfg?.fontFamily)?.trim() || undefined
+  const typographyStyle = (raw?.typographyStyle ?? cfg?.typographyStyle)?.trim() || undefined
+  if (!palette?.length && !outlineColor && !fontFamily && !typographyStyle) return undefined
+  return {
+    ...(palette?.length ? { palette } : {}),
+    ...(outlineColor ? { outlineColor } : {}),
+    ...(fontFamily ? { fontFamily } : {}),
+    ...(typographyStyle ? { typographyStyle } : {}),
+  }
+}
+
+function cleanSceneEffects(raw?: AssetSceneEffects, cfg?: Project["manifest"]["imageGen"]): AssetSceneEffects | undefined {
+  const base = cfg?.sceneEffects
+  const lighting = raw?.lighting ?? base?.lighting
+  const shadows = raw?.shadows ?? base?.shadows
+  const reflections = raw?.reflections ?? base?.reflections
+  const surfaceConformance = raw?.surfaceConformance ?? base?.surfaceConformance
+  const atmosphere = (raw?.atmosphere ?? base?.atmosphere)?.trim() || undefined
+  if (!lighting && !shadows && !reflections && !surfaceConformance && !atmosphere) return undefined
+  return {
+    ...(lighting ? { lighting } : {}),
+    ...(shadows ? { shadows } : {}),
+    ...(reflections ? { reflections } : {}),
+    ...(surfaceConformance !== undefined ? { surfaceConformance } : {}),
+    ...(atmosphere ? { atmosphere } : {}),
+  }
 }
 
 function resolveAssetConfig(project: Project, req: AssetJobSettings, parentSpec?: AssetGenSpec): ResolvedAssetConfig {
@@ -195,6 +250,17 @@ function resolveAssetConfig(project: Project, req: AssetJobSettings, parentSpec?
   if (!IMAGE_BACKGROUNDS.includes(background)) {
     throw new Error(`river: unsupported background ${JSON.stringify(background)}`)
   }
+  const format = req.format ?? (req.svgLayers ? "svg" : undefined) ?? parentSpec?.format ?? cfg?.format ?? "png"
+  if (!ASSET_OUTPUT_FORMATS.includes(format)) {
+    throw new Error(`river: unsupported output format ${JSON.stringify(format)}`)
+  }
+  const svgLayers = req.svgLayers ?? (format === "svg")
+  const category = req.category ?? parentSpec?.category ?? cfg?.category
+  if (category !== undefined && !ASSET_CATEGORIES.includes(category)) {
+    throw new Error(`river: unsupported asset category ${JSON.stringify(category)}`)
+  }
+  const colorFont = cleanColorFont(req.colorFont ?? parentSpec?.colorFont, cfg)
+  const sceneEffects = cleanSceneEffects(req.sceneEffects ?? parentSpec?.sceneEffects, cfg)
   const targetDir = assertAssetsDir(project, req.targetDir ?? parentSpec?.targetDir ?? cfg?.assetsDir ?? DEFAULT_ASSETS_DIR)
   return {
     provider,
@@ -203,6 +269,11 @@ function resolveAssetConfig(project: Project, req: AssetJobSettings, parentSpec?
     aspectRatio,
     size,
     background,
+    format,
+    svgLayers,
+    ...(category ? { category } : {}),
+    ...(colorFont ? { colorFont } : {}),
+    ...(sceneEffects ? { sceneEffects } : {}),
     targetDir,
     maxReferences: Math.min(info.capabilities.maxReferenceImages, 4),
   }
@@ -407,7 +478,7 @@ async function runAssetGeneration(
     const context = await collectMarkContext(project, board, plan.mark, config.maxReferences, plan.initialRefs)
     const variants = ASSET_VARIANTS.slice(0, config.count)
     const generateFn = deps.generate ?? ((req, a, opts) => generateImage(req, a, opts))
-    const systemInstruction = assetSystemInstruction(config.background)
+    const systemInstruction = assetSystemInstruction(config.background, { svgLayers: config.svgLayers, category: config.category })
     const basePrompt = buildAssetPrompt({
       projectName: project.manifest.name,
       stylePrompt: project.manifest.imageGen?.stylePrompt,
@@ -416,6 +487,12 @@ async function runAssetGeneration(
       anchoredContext: context.anchoredContext,
       references: context.referenceDescriptions,
       background: config.background,
+      category: config.category,
+      format: config.format,
+      svgLayers: config.svgLayers,
+      colorFont: config.colorFont,
+      sceneEffects: config.sceneEffects,
+      isFollowUpTurn: Boolean(plan.previousInteractionId || plan.revisionReplies?.length),
       revisionReplies: plan.revisionReplies,
     })
     const assetSpec: AssetGenSpec = {
@@ -427,6 +504,11 @@ async function runAssetGeneration(
         aspectRatio: config.aspectRatio,
         size: config.size,
         background: config.background,
+        format: config.format,
+        ...(config.category ? { category: config.category } : {}),
+        ...(config.svgLayers ? { svgLayers: true } : {}),
+        ...(config.colorFont ? { colorFont: config.colorFont } : {}),
+        ...(config.sceneEffects ? { sceneEffects: config.sceneEffects } : {}),
         targetDir: config.targetDir,
       }),
       prompt: basePrompt,
@@ -436,7 +518,7 @@ async function runAssetGeneration(
     let completed = 0
     const results = await mapLimit(variants, GENERATION_CONCURRENCY, async (variant): Promise<JobAssetRecord> => {
       if (combinedSignal.aborted) {
-        return { variant, file: jobAssetName(variant), mimeType: "image/png", render: { ok: false, error: "Cancelled." } }
+        return { variant, file: jobAssetName(variant, formatToMime(config.format)), mimeType: formatToMime(config.format), render: { ok: false, error: "Cancelled." } }
       }
       const prompt = buildAssetPrompt({
         projectName: project.manifest.name,
@@ -446,6 +528,12 @@ async function runAssetGeneration(
         anchoredContext: context.anchoredContext,
         references: context.referenceDescriptions,
         background: config.background,
+        category: config.category,
+        format: config.format,
+        svgLayers: config.svgLayers,
+        colorFont: config.colorFont,
+        sceneEffects: config.sceneEffects,
+        isFollowUpTurn: Boolean(plan.previousInteractionId || plan.revisionReplies?.length),
         revisionReplies: plan.revisionReplies,
         variant,
         totalVariants: variants.length,
@@ -459,6 +547,11 @@ async function runAssetGeneration(
             aspectRatio: config.aspectRatio,
             size: config.size,
             background: config.background,
+            mimeType: formatToMime(config.format),
+            ...(config.svgLayers ? { svgLayers: true } : {}),
+            ...(config.category ? { category: config.category } : {}),
+            ...(config.colorFont ? { colorFont: config.colorFont } : {}),
+            ...(config.sceneEffects ? { sceneEffects: config.sceneEffects } : {}),
             references: context.references,
             systemInstruction,
             ...(plan.previousInteractionId ? { previousInteractionId: plan.previousInteractionId } : {}),
@@ -840,7 +933,7 @@ export async function generateProjectAsset(req: DirectAssetRequest, deps: AssetJ
     throw new Error(`river: ${relOut} already exists; pass --overwrite or pick another --out path`)
   }
 
-  const config = resolveAssetConfig(project, { ...req, count: 1 })
+  const config = resolveAssetConfig(project, { ...req, format: req.format ?? mimeToFormat(wantedMime), count: 1 })
   const auth = resolveAuth(config.provider, req, deps)
 
   const references: ImageReferenceInput[] = []
@@ -850,12 +943,15 @@ export async function generateProjectAsset(req: DirectAssetRequest, deps: AssetJ
     const refRel = normalizeRel(rawRef)
     if (!refRel) throw new Error(`river: invalid reference path ${JSON.stringify(rawRef)}: use a path relative to the project root`)
     const loaded = await readReferenceBytes(project, refRel)
-    if (!loaded) throw new Error(`river: reference image ${refRel} could not be read as PNG/JPEG/WebP (max 4 MB)`)
+    if (!loaded || loaded.mimeType === "image/svg+xml") {
+      throw new Error(`river: reference image ${refRel} could not be read as PNG/JPEG/WebP (max 4 MB)`)
+    }
     references.push({ bytes: loaded.bytes, mimeType: loaded.mimeType, label: refRel })
     referenceDescriptions.push({ index: references.length, description: refRel })
   }
 
   const brief = req.useBrief === false ? undefined : await readBrief(project.root)
+  const svgLayers = config.svgLayers || wantedMime === "image/svg+xml"
   const prompt = buildAssetPrompt({
     projectName: project.manifest.name,
     stylePrompt: project.manifest.imageGen?.stylePrompt,
@@ -864,6 +960,11 @@ export async function generateProjectAsset(req: DirectAssetRequest, deps: AssetJ
     anchoredContext: [],
     references: referenceDescriptions,
     background: config.background,
+    category: config.category,
+    format: mimeToFormat(wantedMime),
+    svgLayers,
+    colorFont: config.colorFont,
+    sceneEffects: config.sceneEffects,
   })
   const generateFn = deps.generate ?? ((r, a, opts) => generateImage(r, a, opts))
   const out = await generateFn(
@@ -875,8 +976,12 @@ export async function generateProjectAsset(req: DirectAssetRequest, deps: AssetJ
       size: config.size,
       background: config.background,
       mimeType: wantedMime,
+      ...(svgLayers ? { svgLayers: true } : {}),
+      ...(config.category ? { category: config.category } : {}),
+      ...(config.colorFont ? { colorFont: config.colorFont } : {}),
+      ...(config.sceneEffects ? { sceneEffects: config.sceneEffects } : {}),
       references,
-      systemInstruction: assetSystemInstruction(config.background),
+      systemInstruction: assetSystemInstruction(config.background, { svgLayers, category: config.category }),
     },
     auth,
     { signal: deps.signal },

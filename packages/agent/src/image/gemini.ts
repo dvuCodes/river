@@ -1,8 +1,11 @@
 import {
   DEFAULT_IMAGE_MODEL,
   IMAGE_ASPECT_RATIOS,
+  IMAGE_MIME_TYPES,
   IMAGE_SIZES,
   imageSizeFromBytes,
+  isSvgMarkup,
+  sanitizeSvg,
   type ImageMimeType,
 } from "@river/core"
 import type {
@@ -27,11 +30,15 @@ export const GEMINI_PROVIDER_INFO: ImageProviderInfo = {
   envKeys: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
   capabilities: {
     transparentBackground: true,
+    svgLayers: true,
+    colorFontControl: true,
+    adaptiveSceneEffects: true,
     referenceImages: true,
     maxReferenceImages: 4,
     multiTurnRevision: true,
     supportedSizes: IMAGE_SIZES,
     supportedAspectRatios: IMAGE_ASPECT_RATIOS,
+    supportedMimeTypes: IMAGE_MIME_TYPES,
   },
 }
 
@@ -63,43 +70,108 @@ function normalizeBaseUrl(raw?: string): string {
   return url.toString().replace(/\/+$/, "")
 }
 
-function decodeImageData(rawData: string): { bytes: Uint8Array; mimeType: ImageMimeType; w: number; h: number } {
-  const stripped = rawData.replace(/^data:image\/[a-z0-9+.-]+;base64,/i, "").trim()
+function extractRawSvg(text: string): string | undefined {
+  const fenced = /```(?:svg|xml)?\s*([\s\S]*?<svg\b[\s\S]*?<\/svg>)\s*```/i.exec(text)
+  if (fenced?.[1] && isSvgMarkup(fenced[1])) return fenced[1].trim()
+  const start = text.search(/<(?:svg|\?xml)\b/i)
+  const end = text.toLowerCase().lastIndexOf("</svg>")
+  if (start >= 0 && end > start) {
+    const candidate = text.slice(start, end + 6).trim()
+    if (isSvgMarkup(candidate)) return candidate
+  }
+  return undefined
+}
+
+function decodeImageData(rawData: string, hintMime?: string): { bytes: Uint8Array; mimeType: ImageMimeType; w: number; h: number } {
+  const trimmed = rawData.trim()
+  if (!trimmed) throw new Error("Google Gemini returned an empty image payload.")
+
+  // Raw UTF-8 SVG markup (Interactions API output_media or SVG text output)
+  if (isSvgMarkup(trimmed) || (hintMime?.toLowerCase().includes("svg") && extractRawSvg(trimmed))) {
+    const rawSvg = isSvgMarkup(trimmed) ? trimmed : extractRawSvg(trimmed)!
+    const clean = sanitizeSvg(rawSvg)
+    const bytes = Uint8Array.from(Buffer.from(clean, "utf8"))
+    const parsed = imageSizeFromBytes(bytes)
+    if (!parsed || parsed.mimeType !== "image/svg+xml") {
+      throw new Error("Google Gemini returned invalid SVG markup.")
+    }
+    return { bytes, mimeType: "image/svg+xml", w: parsed.w, h: parsed.h }
+  }
+
+  const isSvgDataUri = /^data:image\/svg\+xml/i.test(trimmed)
+  const stripped = trimmed.replace(/^data:image\/[a-z0-9+.-]+(?:;charset=[^;,]+)?(?:;base64)?,/i, "").trim()
   if (!stripped) throw new Error("Google Gemini returned an empty image payload.")
-  const bytes = Uint8Array.from(Buffer.from(stripped, "base64"))
-  const parsed = imageSizeFromBytes(bytes)
+
+  const rawBytes = isSvgDataUri && !/;base64,/i.test(trimmed)
+    ? Uint8Array.from(Buffer.from(decodeURIComponent(stripped), "utf8"))
+    : Uint8Array.from(Buffer.from(stripped, "base64"))
+
+  const asUtf8 = Buffer.from(rawBytes).toString("utf8")
+  if (isSvgMarkup(asUtf8)) {
+    const clean = sanitizeSvg(asUtf8)
+    const cleanBytes = Uint8Array.from(Buffer.from(clean, "utf8"))
+    const parsed = imageSizeFromBytes(cleanBytes)
+    if (!parsed || parsed.mimeType !== "image/svg+xml") {
+      throw new Error("Google Gemini returned invalid SVG markup.")
+    }
+    return { bytes: cleanBytes, mimeType: "image/svg+xml", w: parsed.w, h: parsed.h }
+  }
+
+  const parsed = imageSizeFromBytes(rawBytes)
   if (!parsed || parsed.mimeType === "image/gif") {
     throw new Error("Google Gemini returned invalid or unsupported image bytes.")
   }
-  return { bytes, mimeType: parsed.mimeType, w: parsed.w, h: parsed.h }
+  return { bytes: rawBytes, mimeType: parsed.mimeType, w: parsed.w, h: parsed.h }
 }
 
-function extractInteractionsBlocks(root: JsonRecord): { imageData?: string; texts: string[] } {
+function extractInteractionsBlocks(root: JsonRecord): { imageData?: string; imageMime?: string; texts: string[] } {
   let imageData: string | undefined
+  let imageMime: string | undefined
   const texts: string[] = []
+  const takeMedia = (media: unknown) => {
+    if (!isRecord(media) || imageData) return
+    if (typeof media.data === "string" && media.data.trim()) {
+      imageData = media.data
+      if (typeof media.mime_type === "string") imageMime = media.mime_type
+      else if (typeof media.mimeType === "string") imageMime = media.mimeType
+    }
+  }
   const takeBlock = (block: unknown) => {
     if (!isRecord(block)) return
-    if (block.type === "image" && typeof block.data === "string" && !imageData) imageData = block.data
-    if (block.type === "text" && typeof block.text === "string" && block.text.trim()) texts.push(block.text.trim())
+    const type = typeof block.type === "string" ? block.type.toLowerCase() : ""
+    const mime = typeof block.mime_type === "string" ? block.mime_type : typeof block.mimeType === "string" ? block.mimeType : undefined
+    if ((type === "image" || type === "svg" || mime?.toLowerCase() === "image/svg+xml") && typeof block.data === "string" && !imageData) {
+      imageData = block.data
+      imageMime = mime
+    }
+    if (type === "text" && typeof block.text === "string" && block.text.trim()) texts.push(block.text.trim())
   }
-  if (isRecord(root.output_image) && typeof root.output_image.data === "string") {
-    imageData = root.output_image.data
-  }
+  takeMedia(root.output_image)
+  takeMedia(root.output_media)
   if (Array.isArray(root.outputs)) {
     for (const item of root.outputs) takeBlock(item)
   }
   if (Array.isArray(root.steps)) {
     for (const step of root.steps) {
       if (!isRecord(step)) continue
-      if (isRecord(step.output_image) && typeof step.output_image.data === "string" && !imageData) {
-        imageData = step.output_image.data
-      }
+      takeMedia(step.output_image)
+      takeMedia(step.output_media)
       if (Array.isArray(step.content)) {
         for (const item of step.content) takeBlock(item)
       }
     }
   }
-  return { imageData, texts }
+  if (!imageData) {
+    for (const t of texts) {
+      const svg = extractRawSvg(t)
+      if (svg) {
+        imageData = svg
+        imageMime = "image/svg+xml"
+        break
+      }
+    }
+  }
+  return { imageData, imageMime, texts }
 }
 
 /** Parse a Gemini v1beta/interactions JSON payload into verified image bytes and dimensions. */
@@ -116,11 +188,11 @@ export function parseGeminiInteractionsResponse(raw: unknown, model: string): Om
     throw new Error(`Google Gemini interaction ${status}: ${sanitizeMessage(errText)}`)
   }
   const interactionId = typeof root.id === "string" && root.id ? root.id : undefined
-  const { imageData, texts } = extractInteractionsBlocks(root)
+  const { imageData, imageMime, texts } = extractInteractionsBlocks(root)
   if (!imageData) {
     throw new Error("Google Gemini interaction completed without returning an image output.")
   }
-  const decoded = decodeImageData(imageData)
+  const decoded = decodeImageData(imageData, imageMime)
   const text = texts.join("\n").trim()
   return {
     bytes: decoded.bytes,
@@ -147,18 +219,32 @@ export function parseGeminiGenerateContentResponse(raw: unknown, model: string):
   const content = isRecord(first.content) ? first.content : undefined
   const parts = content && Array.isArray(content.parts) ? content.parts : []
   let imageData: string | undefined
+  let imageMime: string | undefined
   const texts: string[] = []
   for (const part of parts) {
     if (!isRecord(part)) continue
     const inline = isRecord(part.inlineData) ? part.inlineData : isRecord(part.inline_data) ? part.inline_data : undefined
-    if (inline && typeof inline.data === "string" && !imageData) imageData = inline.data
+    if (inline && typeof inline.data === "string" && !imageData) {
+      imageData = inline.data
+      imageMime = typeof inline.mimeType === "string" ? inline.mimeType : typeof inline.mime_type === "string" ? inline.mime_type : undefined
+    }
     if (typeof part.text === "string" && part.text.trim()) texts.push(part.text.trim())
+  }
+  if (!imageData) {
+    for (const t of texts) {
+      const svg = extractRawSvg(t)
+      if (svg) {
+        imageData = svg
+        imageMime = "image/svg+xml"
+        break
+      }
+    }
   }
   if (!imageData) {
     const why = finish && finish !== "STOP" ? ` (finishReason: ${finish})` : ""
     throw new Error(`Google Gemini did not return an image${why}.`)
   }
-  const decoded = decodeImageData(imageData)
+  const decoded = decodeImageData(imageData, imageMime)
   const text = texts.join("\n").trim()
   return {
     bytes: decoded.bytes,
@@ -172,10 +258,11 @@ export function parseGeminiGenerateContentResponse(raw: unknown, model: string):
 
 function buildInteractionsRequest(req: ImageGenerateInput, model: string, apiKey: string, baseUrl: string, apiRevision?: string) {
   const textPrompt = req.systemInstruction ? `${req.systemInstruction.trim()}\n\n${req.prompt}` : req.prompt
-  const mimeType = req.mimeType ?? "image/png"
+  const mimeType = req.mimeType ?? (req.svgLayers ? "image/svg+xml" : "image/png")
   if (req.background === "transparent" && mimeType === "image/jpeg") {
-    throw new Error("Transparent background requires image/png (JPEG does not support alpha transparency).")
+    throw new Error("Transparent background requires image/png, image/webp, or image/svg+xml (JPEG does not support alpha transparency).")
   }
+  const isSvg = mimeType === "image/svg+xml"
   const input: JsonRecord[] = [
     ...(req.references ?? []).map((ref) => ({
       type: "image",
@@ -184,17 +271,19 @@ function buildInteractionsRequest(req: ImageGenerateInput, model: string, apiKey
     })),
     { type: "text", text: textPrompt },
   ]
+  const responseFormat: JsonRecord = {
+    type: "image",
+    mime_type: mimeType,
+    aspect_ratio: req.aspectRatio ?? "1:1",
+    image_size: req.size ?? "1K",
+    ...(req.background ? { background: req.background } : {}),
+    ...(isSvg ? { svg_options: { layering: "grouped", preserve_text: true } } : {}),
+  }
   const body: JsonRecord = {
     model,
     input,
     response_modalities: ["image"],
-    response_format: {
-      type: "image",
-      mime_type: mimeType,
-      aspect_ratio: req.aspectRatio ?? "1:1",
-      image_size: req.size ?? "1K",
-      ...(req.background ? { background: req.background } : {}),
-    },
+    response_format: responseFormat,
     ...(req.previousInteractionId ? { previous_interaction_id: req.previousInteractionId } : {}),
   }
   return {

@@ -343,4 +343,87 @@ describe("image provider registry and Gemini Nano Banana 3", () => {
       background: "opaque",
     })
   })
+
+  it("requests grouped SVG layers with svg_options and sanitizes returned SVG markup", async () => {
+    const rawSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 256"><script>alert(1)</script><g id="fighter"><rect width="64" height="64" fill="#00f5d4" onclick="x()"/></g><g id="label"><text font-family="Orbitron" fill="#ffffff">HERO</text></g></svg>`
+    const { baseUrl, requests } = await startStubServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" })
+      res.end(
+        JSON.stringify({
+          interaction: {
+            id: "int_svg_1",
+            status: "completed",
+            output_media: { mime_type: "image/svg+xml", data: rawSvg },
+          },
+        }),
+      )
+    })
+
+    const out = await generateImage(
+      {
+        prompt: "Cyber fighter badge with live text",
+        mimeType: "image/svg+xml",
+        svgLayers: true,
+        background: "transparent",
+        aspectRatio: "16:9",
+      },
+      { apiKey: "test-key", baseUrl },
+    )
+
+    expect(out.mimeType).toBe("image/svg+xml")
+    expect(out.width).toBe(512)
+    expect(out.height).toBe(256)
+    expect(out.interactionId).toBe("int_svg_1")
+    const decoded = Buffer.from(out.bytes).toString("utf8")
+    expect(decoded).not.toContain("<script>")
+    expect(decoded).not.toContain("onclick=")
+    expect(decoded).toContain('<g id="fighter">')
+    expect(decoded).toContain("HERO")
+
+    expect(requests[0]?.body.response_format).toEqual({
+      type: "image",
+      mime_type: "image/svg+xml",
+      aspect_ratio: "16:9",
+      image_size: "1K",
+      background: "transparent",
+      svg_options: { layering: "grouped", preserve_text: true },
+    })
+  })
+
+  it("includes category, color/font controls, adaptive scene effects, and multi-turn lock in prompts", () => {
+    const prompt = buildAssetPrompt({
+      projectName: "Cyber-Steel",
+      category: "sprite-sheet",
+      format: "svg",
+      svgLayers: true,
+      background: "transparent",
+      isFollowUpTurn: true,
+      colorFont: {
+        palette: ["#00f5d4", "#ff3b5c"],
+        outlineColor: "#121622",
+        fontFamily: "Orbitron",
+        typographyStyle: "bold arcade caps",
+      },
+      sceneEffects: {
+        lighting: "neon-cyber",
+        shadows: "crisp",
+        reflections: "metallic",
+        surfaceConformance: true,
+        atmosphere: "subtle electric sparks",
+      },
+      threadMessages: [{ by: "you", text: "Add glowing plasma sword to pose 3" }],
+      anchoredContext: [],
+      references: [],
+    })
+    expect(prompt).toContain("Asset category (sprite-sheet)")
+    expect(prompt).toContain("#00f5d4, #ff3b5c")
+    expect(prompt).toContain("#121622")
+    expect(prompt).toContain("Orbitron")
+    expect(prompt).toContain("neon-cyber")
+    expect(prompt).toContain("Adaptive dynamic shadows: crisp")
+    expect(prompt).toContain("Adaptive reflections: metallic")
+    expect(prompt).toContain("Surface conformance")
+    expect(prompt).toContain("Multi-turn edit consistency")
+    expect(prompt).toContain("Editable SVG layer structure")
+  })
 })
