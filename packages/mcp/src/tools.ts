@@ -45,10 +45,15 @@ import {
   captureForCard,
   formatCard,
   formatMark,
+  ASSET_CATEGORIES,
+  ASSET_OUTPUT_FORMATS,
   IMAGE_ASPECT_RATIOS,
   IMAGE_BACKGROUNDS,
   IMAGE_CARD_W,
   IMAGE_SIZES,
+  SCENE_LIGHTING_MODES,
+  SCENE_REFLECTION_MODES,
+  SCENE_SHADOW_MODES,
   isInterrupt,
   isStorylet,
   jobKind,
@@ -1819,7 +1824,7 @@ function boardTools(project: Project, author: string): RiverTool[] {
       return { kind: "frame", ref: found.shotId, rev: found.rev, capture: found.at, frame: found.files.findIndex((f) => path.resolve(f) === abs) }
     }
     const variantOf = (v: string | undefined) => (v ? { variant: v } : {})
-    const pendingAsset = /^\.river\/jobs\/(j_[A-Za-z0-9_-]+)\/(asset(?:_([a-e]))?\.(?:png|jpe?g|webp))$/i.exec(rel)
+    const pendingAsset = /^\.river\/jobs\/(j_[A-Za-z0-9_-]+)\/(asset(?:_([a-e]))?\.(?:png|jpe?g|webp|svg))$/i.exec(rel)
     if (pendingAsset) {
       const job = await loadJob(root, pendingAsset[1]!).catch(() => undefined)
       const asset = job && jobKind(job) === "asset" ? job.assets?.find((a) => a.file.toLowerCase() === pendingAsset[2]!.toLowerCase() && a.render?.ok) : undefined
@@ -2275,11 +2280,20 @@ function assetRequest(project: Project, author: string, launch: AssetJobLauncher
       count: z.number().int().min(1).max(5).optional().describe("Number of option variations (1..5, default 3)"),
       aspectRatio: z.enum(IMAGE_ASPECT_RATIOS).optional().describe("Aspect ratio (e.g. 1:1, 16:9, 3:4)"),
       size: z.enum(IMAGE_SIZES).optional().describe("Resolution preset: 1K, 2K, or 4K"),
-      background: z.enum(IMAGE_BACKGROUNDS).optional().describe('Background mode: "transparent" (RGBA alpha PNG), "opaque", or "auto"'),
+      background: z.enum(IMAGE_BACKGROUNDS).optional().describe('Background mode: "transparent" (RGBA alpha PNG / transparent SVG), "opaque", or "auto"'),
+      format: z.enum(ASSET_OUTPUT_FORMATS).optional().describe('Output format: "png", "svg" (editable <g> layers + live <text>), "webp", or "jpeg"'),
+      category: z.enum(ASSET_CATEGORIES).optional().describe("Asset category preset: sprite, sprite-sheet, tileset, prop, backdrop, fx, or ui"),
+      palette: z.array(z.string().regex(/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i)).max(12).optional().describe("Exact HEX color palette constraints"),
+      outlineColor: z.string().regex(/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i).optional().describe("Exact HEX outline color"),
+      fontFamily: z.string().max(100).optional().describe("Target font family name for live typography"),
+      lighting: z.enum(SCENE_LIGHTING_MODES).optional().describe("Adaptive lighting mode"),
+      shadows: z.enum(SCENE_SHADOW_MODES).optional().describe("Adaptive dynamic shadow mode"),
+      reflections: z.enum(SCENE_REFLECTION_MODES).optional().describe("Adaptive scene reflection mode"),
+      surfaceConformance: z.boolean().optional().describe("Conform decals/graphics to curved or textured 3D surfaces"),
       targetDir: relPath.optional().describe('Target folder inside the project on accept (default "assets/generated")'),
     },
     mutating: true,
-    async run({ board: name, markId, provider, model, count, aspectRatio, size, background, targetDir }) {
+    async run({ board: name, markId, provider, model, count, aspectRatio, size, background, format, category, palette, outlineColor, fontFamily, lighting, shadows, reflections, surfaceConformance, targetDir }) {
       const b = name ?? DEFAULT_BOARD
       const mark = (await loadBoard(root, b)).marks.find((m) => m.id === markId)
       if (!mark) throw new Error(`no mark "${markId}" on board ${b}`)
@@ -2296,6 +2310,15 @@ function assetRequest(project: Project, author: string, launch: AssetJobLauncher
         ...(aspectRatio ? { aspectRatio } : {}),
         ...(size ? { size } : {}),
         ...(background ? { background } : {}),
+        ...(format ? { format } : {}),
+        ...(category ? { category } : {}),
+        ...(palette?.length ? { palette } : {}),
+        ...(outlineColor ? { outlineColor } : {}),
+        ...(fontFamily ? { fontFamily } : {}),
+        ...(lighting ? { lighting } : {}),
+        ...(shadows ? { shadows } : {}),
+        ...(reflections ? { reflections } : {}),
+        ...(surfaceConformance ? { surfaceConformance: true } : {}),
         ...(targetDir ? { targetDir } : {}),
       })
       const job = await loadJob(root, jobId).catch(() => undefined)

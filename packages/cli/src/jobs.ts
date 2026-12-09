@@ -1,6 +1,8 @@
 import { existsSync } from "node:fs"
 import path from "node:path"
 import {
+  ASSET_CATEGORIES,
+  ASSET_OUTPUT_FORMATS,
   ASSET_VARIANTS,
   BOARD_GAP,
   cardHeight,
@@ -19,6 +21,7 @@ import {
   loadJob,
   loadProject,
   loadStory,
+  normalizeHexColor,
   normalizeRel,
   NOTE_CARD_W,
   occupiedRects,
@@ -28,6 +31,11 @@ import {
   safePath,
   saveCard,
   saveMark,
+  SCENE_LIGHTING_MODES,
+  SCENE_REFLECTION_MODES,
+  SCENE_SHADOW_MODES,
+  type AssetCategory,
+  type AssetOutputFormat,
   type Board,
   type Card,
   type ImageAspectRatio,
@@ -35,6 +43,9 @@ import {
   type ImageSizePreset,
   type Job,
   type MarkStatusChange,
+  type SceneLightingMode,
+  type SceneReflectionMode,
+  type SceneShadowMode,
 } from "@river/core"
 import type { AgentBackend, AgentEvent, AgentModel, AssetJobSettings, GeminiApiMode, WritingTakeView } from "@river/agent"
 
@@ -102,6 +113,17 @@ export interface AssetJobArgs {
   aspect?: string | undefined
   size?: string | undefined
   background?: string | undefined
+  format?: string | undefined
+  category?: string | undefined
+  palette?: string | undefined
+  outline?: string | undefined
+  font?: string | undefined
+  typography?: string | undefined
+  lighting?: string | undefined
+  shadows?: string | undefined
+  reflections?: string | undefined
+  "surface-conform"?: boolean | undefined
+  atmosphere?: string | undefined
   "target-dir"?: string | undefined
   "base-url"?: string | undefined
   "api-mode"?: string | undefined
@@ -122,6 +144,17 @@ export interface AssetArgs {
   aspect?: string | undefined
   size?: string | undefined
   background?: string | undefined
+  format?: string | undefined
+  category?: string | undefined
+  palette?: string | undefined
+  outline?: string | undefined
+  font?: string | undefined
+  typography?: string | undefined
+  lighting?: string | undefined
+  shadows?: string | undefined
+  reflections?: string | undefined
+  "surface-conform"?: boolean | undefined
+  atmosphere?: string | undefined
   "base-url"?: string | undefined
   "api-mode"?: string | undefined
   "no-brief"?: boolean | undefined
@@ -584,7 +617,7 @@ export async function cmdCard(sub: string | undefined, a: CardArgs, out: Out, er
     card = { kind: "note", ref: "", text: a.note, w: NOTE_CARD_W }
   } else {
     const rel = normalizeRel(a.image!)
-    if (!rel || !/\.(png|jpe?g|webp|gif)$/i.test(rel) || !existsSync(safePath(project, rel))) return (err.line(`river card add: ${a.image} is not an image file under the project`), 1)
+    if (!rel || !/\.(png|jpe?g|webp|gif|svg)$/i.test(rel) || !existsSync(safePath(project, rel))) return (err.line(`river card add: ${a.image} is not an image file under the project`), 1)
     if (!a.licence?.trim()) return (err.line('river card add: an image card needs --licence, such as "own work" or "CC BY 4.0"'), 2)
     card = { kind: "ref", ref: rel, w: IMAGE_CARD_W, source: { licence: a.licence.trim() } }
   }
@@ -611,6 +644,17 @@ function parseAssetOptions(
     aspect?: string | undefined
     size?: string | undefined
     background?: string | undefined
+    format?: string | undefined
+    category?: string | undefined
+    palette?: string | undefined
+    outline?: string | undefined
+    font?: string | undefined
+    typography?: string | undefined
+    lighting?: string | undefined
+    shadows?: string | undefined
+    reflections?: string | undefined
+    "surface-conform"?: boolean | undefined
+    atmosphere?: string | undefined
     "target-dir"?: string | undefined
     "base-url"?: string | undefined
     "api-mode"?: string | undefined
@@ -654,6 +698,62 @@ function parseAssetOptions(
     }
     settings.background = a.background as ImageBackground
   }
+  if (a.format !== undefined) {
+    if (!ASSET_OUTPUT_FORMATS.includes(a.format as AssetOutputFormat)) {
+      return `--format must be one of ${ASSET_OUTPUT_FORMATS.join(", ")}`
+    }
+    settings.format = a.format as AssetOutputFormat
+    if (a.format === "svg") settings.svgLayers = true
+  }
+  if (a.category !== undefined) {
+    if (!ASSET_CATEGORIES.includes(a.category as AssetCategory)) {
+      return `--category must be one of ${ASSET_CATEGORIES.join(", ")}`
+    }
+    settings.category = a.category as AssetCategory
+  }
+  const colorFont: NonNullable<AssetJobSettings["colorFont"]> = {}
+  if (a.palette !== undefined) {
+    const parts = a.palette.split(",").map((s) => s.trim()).filter(Boolean)
+    const normalized: string[] = []
+    for (const p of parts) {
+      const h = normalizeHexColor(p)
+      if (!h) return `--palette entry ${JSON.stringify(p)} must be a HEX color like #00f5d4`
+      normalized.push(h)
+    }
+    if (normalized.length > 0) colorFont.palette = normalized
+  }
+  if (a.outline !== undefined) {
+    const h = normalizeHexColor(a.outline)
+    if (!h) return `--outline must be a HEX color like #121622`
+    colorFont.outlineColor = h
+  }
+  if (a.font?.trim()) colorFont.fontFamily = a.font.trim()
+  if (a.typography?.trim()) colorFont.typographyStyle = a.typography.trim()
+  if (Object.keys(colorFont).length > 0) settings.colorFont = colorFont
+
+  const sceneEffects: NonNullable<AssetJobSettings["sceneEffects"]> = {}
+  if (a.lighting !== undefined) {
+    if (!SCENE_LIGHTING_MODES.includes(a.lighting as SceneLightingMode)) {
+      return `--lighting must be one of ${SCENE_LIGHTING_MODES.join(", ")}`
+    }
+    sceneEffects.lighting = a.lighting as SceneLightingMode
+  }
+  if (a.shadows !== undefined) {
+    if (!SCENE_SHADOW_MODES.includes(a.shadows as SceneShadowMode)) {
+      return `--shadows must be one of ${SCENE_SHADOW_MODES.join(", ")}`
+    }
+    sceneEffects.shadows = a.shadows as SceneShadowMode
+  }
+  if (a.reflections !== undefined) {
+    if (!SCENE_REFLECTION_MODES.includes(a.reflections as SceneReflectionMode)) {
+      return `--reflections must be one of ${SCENE_REFLECTION_MODES.join(", ")}`
+    }
+    sceneEffects.reflections = a.reflections as SceneReflectionMode
+  }
+  if (a["surface-conform"]) sceneEffects.surfaceConformance = true
+  if (a.atmosphere?.trim()) sceneEffects.atmosphere = a.atmosphere.trim()
+  if (Object.keys(sceneEffects).length > 0) settings.sceneEffects = sceneEffects
+
   if (a["target-dir"] !== undefined) settings.targetDir = a["target-dir"]
   if (a["base-url"] !== undefined) settings.baseUrl = a["base-url"]
   if (a["api-mode"] !== undefined) {
@@ -760,7 +860,7 @@ export async function cmdAsset(sub: string | undefined, a: AssetArgs, out: Out, 
       out.line(`  models: ${p.knownModels.join(", ")}`)
       out.line(`  env keys: ${p.envKeys.join(", ")}`)
       out.line(
-        `  capabilities: transparent=${p.capabilities.transparentBackground}, refs=${p.capabilities.referenceImages} (max ${p.capabilities.maxReferenceImages}), multi-turn=${p.capabilities.multiTurnRevision}`,
+        `  capabilities: transparent=${p.capabilities.transparentBackground}, svg-layers=${p.capabilities.svgLayers}, color-font=${p.capabilities.colorFontControl}, scene-effects=${p.capabilities.adaptiveSceneEffects}, refs=${p.capabilities.referenceImages} (max ${p.capabilities.maxReferenceImages}), multi-turn=${p.capabilities.multiTurnRevision}`,
       )
       out.line(`  sizes: ${p.capabilities.supportedSizes.join(", ")}  ratios: ${p.capabilities.supportedAspectRatios.join(", ")}`)
     }

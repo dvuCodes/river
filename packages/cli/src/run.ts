@@ -142,7 +142,7 @@ Storyboard (--board defaults to main):
                                            apply the chosen take to your story (and record a line in .river/voice.md)
   write-job dismiss --job <id> [--reason "..."]
                                            throw the writing job away; the reason goes into .river/voice.md
-  asset-job start --mark <id> [--board <name>] [--provider gemini] [--model <id>] [--count 1..5] [--aspect 1:1] [--size 1K] [--background transparent] [--target-dir <rel>]
+  asset-job start --mark <id> [--board <name>] [--provider gemini] [--model <id>] [--count 1..5] [--aspect 1:1] [--size 1K] [--background transparent] [--format png|svg|webp|jpeg] [--category sprite|sprite-sheet|tileset|prop|backdrop|fx|ui] [--palette "#hex,..."] [--outline "#hex"] [--font "..."] [--lighting ...] [--shadows ...] [--reflections ...] [--surface-conform] [--target-dir <rel>]
                                            generate AI image asset options beside a mark (baseline: Google Gemini Nano Banana 3)
   asset-job revise --job <id> [--from-variant <a-e>] [...]
                                            answer your reply on an asset job's mark with revised options
@@ -152,7 +152,7 @@ Storyboard (--board defaults to main):
   asset-job dismiss --job <id> [--reason "..."]
                                            throw the asset job away; the reason goes into .river/brief.md
   asset providers                          list registered AI image providers and their capabilities
-  asset generate [dir] --prompt "..." --out <rel> [--ref <rel>]... [--provider ...] [--model ...] [--aspect ...] [--size ...] [--background ...] [--no-brief] [--overwrite]
+  asset generate [dir] --prompt "..." --out <rel> [--ref <rel>]... [--provider ...] [--model ...] [--aspect ...] [--size ...] [--background ...] [--format png|svg|webp|jpeg] [--category ...] [--palette "#hex,..."] [--outline "#hex"] [--font "..."] [--lighting ...] [--shadows ...] [--reflections ...] [--surface-conform] [--no-brief] [--overwrite]
                                            generate one image asset directly into the project folder
 
 --model takes any model id (default claude-sonnet-5-5; for example claude-opus-5-5 or claude-haiku-4-5).
@@ -257,6 +257,16 @@ export async function run(argv: string[], io: RunIo = {}): Promise<number> {
         "no-brief": { type: "boolean" },
         overwrite: { type: "boolean" },
         "from-variant": { type: "string" },
+        category: { type: "string" },
+        palette: { type: "string" },
+        outline: { type: "string" },
+        font: { type: "string" },
+        typography: { type: "string" },
+        lighting: { type: "string" },
+        shadows: { type: "string" },
+        reflections: { type: "string" },
+        "surface-conform": { type: "boolean" },
+        atmosphere: { type: "string" },
         help: { type: "boolean", short: "h" },
       },
     })

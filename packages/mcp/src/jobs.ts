@@ -11,7 +11,16 @@ import { mkdir, readFile } from "node:fs/promises"
 import { createRequire } from "node:module"
 import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import type { ImageAspectRatio, ImageBackground, ImageSizePreset } from "@river/core"
+import type {
+  AssetCategory,
+  AssetOutputFormat,
+  ImageAspectRatio,
+  ImageBackground,
+  ImageSizePreset,
+  SceneLightingMode,
+  SceneReflectionMode,
+  SceneShadowMode,
+} from "@river/core"
 
 export interface JobLaunch {
   root: string
@@ -37,6 +46,15 @@ export interface AssetJobLaunch {
   aspectRatio?: ImageAspectRatio
   size?: ImageSizePreset
   background?: ImageBackground
+  format?: AssetOutputFormat
+  category?: AssetCategory
+  palette?: string[]
+  outlineColor?: string
+  fontFamily?: string
+  lighting?: SceneLightingMode
+  shadows?: SceneShadowMode
+  reflections?: SceneReflectionMode
+  surfaceConformance?: boolean
   targetDir?: string
 }
 
@@ -63,12 +81,20 @@ async function launchJob(
   command: readonly string[],
   values: Record<string, string>,
   noun: string,
+  boolFlags: readonly string[] = [],
 ): Promise<{ log: string }> {
   const log = path.join(root, ".river", "logs", `${jobId}.log`)
   await mkdir(path.dirname(log), { recursive: true })
   const out = openSync(log, "a")
   // --name=value throughout: a board or mark id may start with "-", which the runner's strict parseArgs would refuse as a flag.
-  const args = ["--import", tsxLoader(), cliEntryPath(), ...command, ...Object.entries(values).map(([name, value]) => `--${name}=${value}`)]
+  const args = [
+    "--import",
+    tsxLoader(),
+    cliEntryPath(),
+    ...command,
+    ...Object.entries(values).map(([name, value]) => `--${name}=${value}`),
+    ...boolFlags.map((flag) => `--${flag}`),
+  ]
   const child = spawn(process.execPath, args, { cwd: root, detached: true, stdio: ["ignore", out, out], windowsHide: true })
   closeSync(out)
   const exited = new Promise<number | null>((resolve) => {
@@ -123,7 +149,16 @@ export function launchAssetJob(l: AssetJobLaunch): Promise<{ log: string }> {
     ...(l.aspectRatio ? { aspect: l.aspectRatio } : {}),
     ...(l.size ? { size: l.size } : {}),
     ...(l.background ? { background: l.background } : {}),
+    ...(l.format ? { format: l.format } : {}),
+    ...(l.category ? { category: l.category } : {}),
+    ...(l.palette?.length ? { palette: l.palette.join(",") } : {}),
+    ...(l.outlineColor ? { outline: l.outlineColor } : {}),
+    ...(l.fontFamily ? { font: l.fontFamily } : {}),
+    ...(l.lighting ? { lighting: l.lighting } : {}),
+    ...(l.shadows ? { shadows: l.shadows } : {}),
+    ...(l.reflections ? { reflections: l.reflections } : {}),
     ...(l.targetDir ? { "target-dir": l.targetDir } : {}),
   }
-  return launchJob(l.root, l.jobId, ["asset-job", "start"], values, "asset")
+  const boolFlags = l.surfaceConformance ? ["surface-conform"] : []
+  return launchJob(l.root, l.jobId, ["asset-job", "start"], values, "asset", boolFlags)
 }
