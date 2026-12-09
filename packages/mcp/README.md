@@ -39,7 +39,7 @@ MSYS_NO_PATHCONV=1 claude mcp add -s project river -- cmd /c npx tsx <river>/pac
 
 Everything after `--` is the server command. Use `-s user` with an absolute `--root` to have it in every project. Check it with `claude mcp list`. The tools show up as `mcp__river__<name>`.
 
-`--author claude-code` is the name your board writes carry (`madeBy` on cards and arrows, `by` on thread messages). It cannot be `you`, which is the user, or `concept-artist`, which is River's concept jobs.
+`--author claude-code` is the name your board writes carry (`madeBy` on cards and arrows, `by` on thread messages). It cannot be `you` (the user) or River's reserved job authors (`concept-artist`, `story-writer`, `asset-artist`).
 
 ### Headless runs (`claude -p`)
 
@@ -61,6 +61,8 @@ The server sends Claude Code this loop as its instructions:
 
 When the request asks to draw, show or picture something, call `concept_request` instead. It starts River's concept job for the mark in its own process and returns the job id at once. The concept artist writes small Godot drawing scripts; the user reads and approves them in River before anything runs, since every line runs with the user's permissions once approved, and accepts or dismisses the answer there. The mark follows the job from then on, so `mark_reply` takes no status on it.
 
+When the request asks to generate AI image assets (sprites, props, illustrations; baseline Google Gemini Nano Banana 3), call `asset_request` instead. It starts River's asset job (`river asset-job start`) in its own process, generates options into `.river/jobs/<id>/` using the mark's thread, project brief, anchored references, and `river.json`'s `imageGen` config, and places them beside the mark. Nothing enters the project's asset folder until the user accepts an option in River (or runs `river asset-job accept`). The mark follows the job from then on, so `mark_reply` takes no status on it.
+
 When the request asks to rewrite or re-voice story prose, call `writing_request`. It starts River's writing job for the mark the same way. The story writer drafts up to five takes; no story file changes until the user keeps one in River.
 
 When the user replies on a mark you answered or dismissed (`river mark reply`, or the app), it opens again and shows up in `marks_open`, still claimed by you. Iterate with a new note and a new row; `answers` puts them under the first.
@@ -75,8 +77,8 @@ river-mcp --root <dir> [--tools name,name,...] [--author <role>] [--approval-pip
 - `--tools` serves only the tools you name. The default is every tool below except `concept_write` and `writing_write`.
 - `--author` is who the board writes and review replies come from. The default is `agent`.
 - `--approval-pipe` is for the River app only. It adds `approval_prompt`, the tool Claude Code calls for permission prompts (`--permission-prompt-tool mcp__river__approval_prompt`). The tool asks the River app over that local named pipe or socket, and denies on any error or timeout. It is never one of the `--tools`.
-- `--concept` is for River's concept jobs. It adds `concept_write`, which writes only in `concepts/<id>/`, and removes `concept_request` and `writing_request`, so a job never starts another. Without it, asking for `concept_write` in `--tools` is an error.
-- `--writing` is for River's writing jobs. It adds `writing_write`, which writes only `.river/writing/<id>/take_<variant>.json`, and removes `concept_request` and `writing_request`. It cannot be combined with `--concept`. Without it, asking for `writing_write` in `--tools` is an error.
+- `--concept` is for River's concept jobs. It adds `concept_write`, which writes only in `concepts/<id>/`, and removes `concept_request`, `writing_request` and `asset_request`, so a job never starts another. Without it, asking for `concept_write` in `--tools` is an error.
+- `--writing` is for River's writing jobs. It adds `writing_write`, which writes only `.river/writing/<id>/take_<variant>.json`, and removes `concept_request`, `writing_request` and `asset_request`. It cannot be combined with `--concept`. Without it, asking for `writing_write` in `--tools` is an error.
 
 ## Tools
 
@@ -106,7 +108,7 @@ Read-only:
 | `marks_open` | Open marks across every board, oldest first. Marks River's concept jobs answer are left out. |
 | `mark_read` | One mark in full: the whole thread, the cards it is on, the answers its arrows lead to. |
 | `card_read` | One card in full: a note's whole text, a passage card's passage, its arrows. |
-| `card_view` | An image card's picture, as an MCP image: a concept render (pending or accepted), a reference image, or a frame's captures. Up to 4 MB, inside the project. |
+| `card_view` | An image card's picture, as an MCP image: a concept render (pending or accepted), a generated AI asset (pending or accepted), a reference image, or a frame's captures. Up to 4 MB, inside the project. |
 | `brief_read` | The project brief, `.river/brief.md`. |
 
 Tools that write:
@@ -135,6 +137,7 @@ Tools that write:
 | `concept_write` | Only with `--concept`. Write a file in `concepts/<id>/`. |
 | `writing_request` | Start River's writing job for a mark (same defaults) and return its id. The user keeps a take in River. |
 | `writing_write` | Only with `--writing`. Save one take, a list of passage edits checked against the story, as `.river/writing/<id>/take_<variant>.json`. |
+| `asset_request` | Start River's AI image asset job for a mark (default provider `gemini`, model `gemini-nano-banana-3`, `count` 3, options for `aspectRatio`, `size`, `background`, `targetDir`) and return its id. The user keeps or saves options in River. |
 
 ## Safety
 
@@ -144,13 +147,14 @@ Tools that write:
 - `implement_edit` runs only for a plan with status `approved`, and only on a file that the plan's steps name and that matches the `editable` globs in `river.json`. The `oldText` you pass must match exactly once.
 - The board tools write only under `.river/boards/<board>/`, one small JSON file per card, mark and arrow, renamed into place. Every change to a mark (a reply, a claim, a job's status) is read, changed and written under a lock file in `.river/locks/`, so the River app, River's concept jobs and several agents can work the same board at once without losing each other's changes, and two agents racing for one mark get one claim.
 - An agent changes and removes only its own cards, never River's pending job cards.
-- `board_add_card` takes only image files under the project. A frame under `.river/captures/` becomes a frame card. A concept render becomes a concept card only when a River job backs it: the pending render `.river/jobs/<job>/render_<v>.png` of a rendered job, or `concepts/<id>/concept_<v>.png` of an option the user accepted. Anything else, under `concepts/` too, is a reference image and needs `source.licence`.
+- `board_add_card` takes only image files under the project. A frame under `.river/captures/` becomes a frame card. A concept render becomes a concept card only when a River job backs it: the pending render `.river/jobs/<job>/render_<v>.png` of a rendered job, or `concepts/<id>/concept_<v>.png` of an option the user accepted. A generated AI asset becomes an asset card only when a River asset job backs it (`.river/jobs/<job>/asset[_<v>].(png|jpg|webp)` or the accepted asset's `acceptedPath`). Anything else, under `concepts/` too, is a reference image and needs `source.licence`.
 - `concept_request` runs `river job start` detached, with its output in `.river/logs/<job>.log`. That process owns the job and refreshes its heartbeat, so it outlives this server, and River fails the job if the process dies. River runs nothing the job writes until the user approves every script's exact bytes.
 - `concept_write` writes only inside `concepts/<id>/`. The scripts are `draw.gd`, or up to five options `draw_a.gd`..`draw_e.gd`, each with an optional one-line `caption`. Empty content removes a script. It refuses names that start or end with a dot and Windows device names (CON, NUL, COM1 and the like). A script may hold only printable ASCII, tabs and LF line ends. Anything else is refused, so the text the user reads is the text that runs. For a script it returns the concept lint problems.
 - `writing_request` runs `river write-job start` detached, like `concept_request`, with its output in `.river/logs/<job>.log`.
+- `asset_request` runs `river asset-job start` detached with its output in `.river/logs/<job>.log`, writing staged renders only into `.river/jobs/<id>/` until accepted in River or via `river asset-job accept`.
 - `writing_write` never changes a story file. It applies the take's edits to the story in memory, lints the result, and writes only `.river/writing/<id>/take_a.json`..`take_e.json`, refusing an id or a link that would lead out of that folder. The file holds `variant`, `storyFile`, `caption`, `summary`, `edits` (at most 64, as applied), `passageIds`, `baseSha256` (the story text the edits were checked against), `text` (the whole story with the edits applied), `diff`, `lintErrors`, `lintWarnings`, `narrativeWarnings`, `narrativeInfos` and `writtenAt`. Every take starts from the story on disk, not from another take. `edits: []` with `remove: true` deletes a take.
 - Errors come back as MCP tool errors (`isError: true`). They do not stop the server.
 
 ## Use it in-process
 
-`createRiverTools(project, opts)` returns the same tools as plain objects, each with `name`, `description`, `inputSchema` (a zod raw shape), `mutating` and `handler`. A handler returns `text`, `data` (the same result as structured data, for in-process callers) and, for `card_view`, `images`. `opts.jobLauncher` replaces how `concept_request` starts a job, and `opts.writingJobLauncher` how `writing_request` does. `applyStoryEdits(story, edits, file)` is the pure function behind `story_batch_edit` and `writing_write`; `WritingTakeFile` is the shape of a saved take.
+`createRiverTools(project, opts)` returns the same tools as plain objects, each with `name`, `description`, `inputSchema` (a zod raw shape), `mutating` and `handler`. A handler returns `text`, `data` (the same result as structured data, for in-process callers) and, for `card_view`, `images`. `opts.jobLauncher` replaces how `concept_request` starts a job, `opts.writingJobLauncher` how `writing_request` does, and `opts.assetJobLauncher` how `asset_request` does. `applyStoryEdits(story, edits, file)` is the pure function behind `story_batch_edit` and `writing_write`; `WritingTakeFile` is the shape of a saved take.
