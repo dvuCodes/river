@@ -77,4 +77,18 @@ export {
   type WritingTakeData,
   type WritingTakeView,
 } from "./writing-jobs"
+export {
+  acceptAssetJob,
+  dismissAssetJob,
+  generateProjectAsset,
+  reviseAssetJob,
+  startAssetJob,
+  ASSET_ROLE,
+  type AssetJobDeps,
+  type AssetJobRequest,
+  type AssetJobSettings,
+  type DirectAssetRequest,
+  type DirectAssetResult,
+} from "./asset-jobs"
+export * from "./image/index"
 export { applyStoryEdits, newPassage, touchedPassages, StoryEditSchema, StoryEditsSchema, type StoryEdit } from "./story-edits"
