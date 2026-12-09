@@ -12,8 +12,40 @@ export type ImageSizePreset = (typeof IMAGE_SIZES)[number]
 export const IMAGE_BACKGROUNDS = ["transparent", "opaque", "auto"] as const
 export type ImageBackground = (typeof IMAGE_BACKGROUNDS)[number]
 
-export const IMAGE_MIME_TYPES = ["image/png", "image/jpeg", "image/webp"] as const
+export const IMAGE_MIME_TYPES = ["image/png", "image/jpeg", "image/webp", "image/svg+xml"] as const
 export type ImageMimeType = (typeof IMAGE_MIME_TYPES)[number]
+
+export const ASSET_OUTPUT_FORMATS = ["png", "svg", "webp", "jpeg"] as const
+export type AssetOutputFormat = (typeof ASSET_OUTPUT_FORMATS)[number]
+
+export const ASSET_CATEGORIES = ["sprite", "sprite-sheet", "tileset", "prop", "backdrop", "fx", "ui"] as const
+export type AssetCategory = (typeof ASSET_CATEGORIES)[number]
+
+export const SCENE_LIGHTING_MODES = ["neutral", "top-down-2d", "rim-lit", "neon-cyber", "warm-sunset", "dramatic"] as const
+export type SceneLightingMode = (typeof SCENE_LIGHTING_MODES)[number]
+
+export const SCENE_SHADOW_MODES = ["none", "soft", "crisp", "dramatic"] as const
+export type SceneShadowMode = (typeof SCENE_SHADOW_MODES)[number]
+
+export const SCENE_REFLECTION_MODES = ["none", "subtle", "metallic", "glass", "water"] as const
+export type SceneReflectionMode = (typeof SCENE_REFLECTION_MODES)[number]
+
+/** Exact HEX color palette and typography directives for Nano Banana 3 and live SVG editing. */
+export interface AssetColorFontControl {
+  palette?: string[]
+  outlineColor?: string
+  fontFamily?: string
+  typographyStyle?: string
+}
+
+/** Adaptive scene effects (dynamic lighting, shadows, reflections, and surface conformance). */
+export interface AssetSceneEffects {
+  lighting?: SceneLightingMode
+  shadows?: SceneShadowMode
+  reflections?: SceneReflectionMode
+  surfaceConformance?: boolean
+  atmosphere?: string
+}
 
 export const DEFAULT_ASSETS_DIR = "assets/generated"
 export const DEFAULT_IMAGE_PROVIDER = "gemini"
@@ -22,10 +54,11 @@ export const DEFAULT_IMAGE_MODEL = "gemini-nano-banana-3"
 export const ASSET_VARIANTS = ["a", "b", "c", "d", "e"] as const
 export type AssetVariant = (typeof ASSET_VARIANTS)[number]
 
-const EXT_FOR_MIME: Record<ImageMimeType, ".png" | ".jpg" | ".webp"> = {
+const EXT_FOR_MIME: Record<ImageMimeType, ".png" | ".jpg" | ".webp" | ".svg"> = {
   "image/png": ".png",
   "image/jpeg": ".jpg",
   "image/webp": ".webp",
+  "image/svg+xml": ".svg",
 }
 
 const MIME_FOR_EXT: Record<string, ImageMimeType> = {
@@ -33,12 +66,53 @@ const MIME_FOR_EXT: Record<string, ImageMimeType> = {
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".webp": "image/webp",
+  ".svg": "image/svg+xml",
+}
+
+const MIME_FOR_FORMAT: Record<AssetOutputFormat, ImageMimeType> = {
+  png: "image/png",
+  svg: "image/svg+xml",
+  webp: "image/webp",
+  jpeg: "image/jpeg",
+}
+
+const FORMAT_FOR_MIME: Record<ImageMimeType, AssetOutputFormat> = {
+  "image/png": "png",
+  "image/svg+xml": "svg",
+  "image/webp": "webp",
+  "image/jpeg": "jpeg",
+}
+
+const HEX_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i
+
+export function normalizeHexColor(raw: string): string | undefined {
+  const t = raw.trim()
+  if (!HEX_COLOR.test(t)) return undefined
+  if (t.length === 4) {
+    const r = t[1]!
+    const g = t[2]!
+    const b = t[3]!
+    return `#${r}${r}${g}${g}${b}${b}`.toLowerCase()
+  }
+  return t.toLowerCase()
+}
+
+export function isHexColor(raw: string): boolean {
+  return normalizeHexColor(raw) !== undefined
+}
+
+export function formatToMime(format: AssetOutputFormat): ImageMimeType {
+  return MIME_FOR_FORMAT[format]
+}
+
+export function mimeToFormat(mime: ImageMimeType): AssetOutputFormat {
+  return FORMAT_FOR_MIME[mime]
 }
 
 const SAFE_SEGMENT = /^[A-Za-z0-9._-]+$/
 const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i
 
-export function extForMime(mime: ImageMimeType): ".png" | ".jpg" | ".webp" {
+export function extForMime(mime: ImageMimeType): ".png" | ".jpg" | ".webp" | ".svg" {
   return EXT_FOR_MIME[mime]
 }
 
@@ -88,7 +162,7 @@ export function assertAssetsDir(project: Pick<Project, "root">, dir: string): st
 export function assertAssetTargetPath(project: Pick<Project, "root">, relPath: string, expectedMime?: ImageMimeType): string {
   const rel = assertSafeSegments(relPath, "asset path")
   const mime = mimeForExt(rel)
-  if (!mime) throw new Error(`river: invalid asset path ${JSON.stringify(relPath)}: use a .png, .jpg, .jpeg, or .webp extension`)
+  if (!mime) throw new Error(`river: invalid asset path ${JSON.stringify(relPath)}: use a .png, .svg, .jpg, .jpeg, or .webp extension`)
   if (expectedMime && mime !== expectedMime) {
     throw new Error(`river: asset path ${JSON.stringify(relPath)} does not match image type ${expectedMime} (expected ${extForMime(expectedMime)})`)
   }

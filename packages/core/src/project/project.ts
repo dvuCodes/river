@@ -2,7 +2,16 @@ import { existsSync, realpathSync } from "node:fs"
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join, relative, resolve, sep } from "node:path"
 import { z } from "zod"
-import { IMAGE_ASPECT_RATIOS, IMAGE_BACKGROUNDS, IMAGE_SIZES } from "../assets/assets"
+import {
+  ASSET_CATEGORIES,
+  ASSET_OUTPUT_FORMATS,
+  IMAGE_ASPECT_RATIOS,
+  IMAGE_BACKGROUNDS,
+  IMAGE_SIZES,
+  SCENE_LIGHTING_MODES,
+  SCENE_REFLECTION_MODES,
+  SCENE_SHADOW_MODES,
+} from "../assets/assets"
 import type { Project, RiverManifest } from "./types"
 import { safePath } from "./safe-path"
 import type { Diagnostic, StateSchema, Story } from "../story/types"
@@ -32,6 +41,14 @@ const CopyBudgetSchema = z.object({
 })
 
 const IMAGE_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/
+const HEX_COLOR_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i
+const SceneEffectsSchema = z.object({
+  lighting: z.enum(SCENE_LIGHTING_MODES).optional(),
+  shadows: z.enum(SCENE_SHADOW_MODES).optional(),
+  reflections: z.enum(SCENE_REFLECTION_MODES).optional(),
+  surfaceConformance: z.boolean().optional(),
+  atmosphere: z.string().max(200).optional(),
+})
 const ImageGenSchema = z.object({
   provider: z.string().min(1).max(40).optional(),
   model: z.string().regex(IMAGE_MODEL_ID).optional(),
@@ -39,8 +56,15 @@ const ImageGenSchema = z.object({
   aspectRatio: z.enum(IMAGE_ASPECT_RATIOS).optional(),
   size: z.enum(IMAGE_SIZES).optional(),
   background: z.enum(IMAGE_BACKGROUNDS).optional(),
+  format: z.enum(ASSET_OUTPUT_FORMATS).optional(),
+  category: z.enum(ASSET_CATEGORIES).optional(),
   count: z.number().int().min(1).max(5).optional(),
   stylePrompt: z.string().max(4000).optional(),
+  palette: z.array(z.string().regex(HEX_COLOR_RE)).max(12).optional(),
+  outlineColor: z.string().regex(HEX_COLOR_RE).optional(),
+  fontFamily: z.string().max(100).optional(),
+  typographyStyle: z.string().max(200).optional(),
+  sceneEffects: SceneEffectsSchema.optional(),
 })
 
 const ManifestSchema = z.object({

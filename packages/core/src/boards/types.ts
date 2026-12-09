@@ -14,7 +14,16 @@
  * root), never on a job branch. A job branch only carries game content: concepts/,
  * stories/, data/, tools/shots/.
  */
-import type { ImageAspectRatio, ImageBackground, ImageMimeType, ImageSizePreset } from "../assets/assets"
+import type {
+  AssetCategory,
+  AssetColorFontControl,
+  AssetOutputFormat,
+  AssetSceneEffects,
+  ImageAspectRatio,
+  ImageBackground,
+  ImageMimeType,
+  ImageSizePreset,
+} from "../assets/assets"
 
 export type CardKind = "frame" | "passage" | "ref" | "concept" | "asset" | "note"
 
@@ -208,6 +217,11 @@ export interface AssetGenSpec {
   aspectRatio: ImageAspectRatio
   size: ImageSizePreset
   background: ImageBackground
+  format?: AssetOutputFormat
+  category?: AssetCategory
+  svgLayers?: boolean
+  colorFont?: AssetColorFontControl
+  sceneEffects?: AssetSceneEffects
   references?: string[]
   targetDir?: string
 }

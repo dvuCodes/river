@@ -1,5 +1,6 @@
 import { type FileHandle, open } from "node:fs/promises"
 import type { ImageMimeType } from "./assets"
+import { isSvgMarkup, parseSvgDocument } from "./svg-layers"
 
 export type ParsedImageMimeType = ImageMimeType | "image/gif"
 
@@ -80,6 +81,11 @@ export function imageSizeFromBytes(bytes: Uint8Array): ImageHeaderSize | undefin
     const size = jpegSizeFromBytes(buf)
     return size ? { ...size, mimeType: "image/jpeg" } : undefined
   }
+  const headText = buf.subarray(0, Math.min(buf.length, 65_536)).toString("utf8")
+  if (isSvgMarkup(headText)) {
+    const { width, height } = parseSvgDocument(headText)
+    return width > 0 && height > 0 ? { w: width, h: height, mimeType: "image/svg+xml" } : undefined
+  }
   return undefined
 }
 
@@ -100,7 +106,7 @@ export function isPngWithAlpha(bytes: Uint8Array): boolean {
   return false
 }
 
-/** Pixel size from the file header (PNG, GIF, WebP, JPEG) without decoding the image; undefined for anything else. */
+/** Pixel size from the file header (PNG, GIF, WebP, JPEG, SVG) without decoding the image; undefined for anything else. */
 export async function imageSize(abs: string): Promise<{ w: number; h: number } | undefined> {
   let fh: FileHandle
   try {
@@ -112,9 +118,17 @@ export async function imageSize(abs: string): Promise<{ w: number; h: number } |
     const head = Buffer.alloc(32)
     const { bytesRead } = await fh.read(head, 0, 32, 0)
     if (bytesRead < 10) return undefined
-    const parsed = imageSizeFromBytes(head.subarray(0, bytesRead))
+    const prefix = head.subarray(0, bytesRead)
+    if (prefix[0] === 0xff && prefix[1] === 0xd8) return await jpegSizeFromHandle(fh)
+    const leadingText = prefix.toString("utf8").replace(/^\uFEFF/, "").trimStart()
+    if (leadingText.startsWith("<")) {
+      const svgHead = Buffer.alloc(65_536)
+      const svgRead = await fh.read(svgHead, 0, svgHead.length, 0)
+      const parsedSvg = imageSizeFromBytes(svgHead.subarray(0, svgRead.bytesRead))
+      return parsedSvg ? { w: parsedSvg.w, h: parsedSvg.h } : undefined
+    }
+    const parsed = imageSizeFromBytes(prefix)
     if (parsed) return { w: parsed.w, h: parsed.h }
-    if (head[0] === 0xff && head[1] === 0xd8) return await jpegSizeFromHandle(fh)
     return undefined
   } catch {
     return undefined
