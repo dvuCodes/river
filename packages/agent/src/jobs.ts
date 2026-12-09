@@ -367,6 +367,8 @@ export async function describeCard(project: Project, card: Card): Promise<string
       return `note: ${quoted(card.text ?? "", 600)}`
     case "concept":
       return `concept art in concepts/${card.ref}/${card.variant ? ` (option ${card.variant.toUpperCase()}${card.caption ? `: ${card.caption}` : ""})` : ""}`
+    case "asset":
+      return `generated asset ${card.pending ? `job ${card.pending.jobId}` : card.ref}${card.variant ? ` (option ${card.variant.toUpperCase()}${card.caption ? `: ${card.caption}` : ""})` : ""}`
     case "ref":
       return `reference image ${card.ref}${card.source?.title ? ` (${card.source.title})` : ""}`
   }
@@ -793,13 +795,19 @@ export function selfCheckModelFor(jobModel: string, override: AgentModel | undef
   return override ?? jobModel
 }
 
+/** Only LLM agent jobs run agent self-checks; image-gen jobs never run a Claude turn. */
+export function asAgentBackend(backend: Job["backend"]): AgentBackend {
+  if (backend === "api-key" || backend === "claude-code") return backend
+  throw new Error(`river: backend ${JSON.stringify(backend)} cannot run an agent turn`)
+}
+
 /** Who looks at the renders, or undefined to skip (see JobDeps.selfCheck). */
 function selfCheckSettings(job: Job, deps: JobDeps): JobAgentSettings | undefined {
   if (deps.selfCheck === false) return undefined
   if (deps.selfCheck) return deps.selfCheck
   if ((deps.env ?? process.env).RIVER_SELF_CHECK === "off") return undefined
   if (deps.render && !deps.runTurn) return undefined
-  return { model: selfCheckModelFor(job.model, deps.selfCheckModel), backend: job.backend }
+  return { model: selfCheckModelFor(job.model, deps.selfCheckModel), backend: asAgentBackend(job.backend) }
 }
 
 /** The note and captions from the turn's text: the first {...} span ending at the last "}" that parses with a note, or undefined. */

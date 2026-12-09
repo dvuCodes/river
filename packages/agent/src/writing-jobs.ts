@@ -88,6 +88,7 @@ import {
   ownCards,
   parseSelfCheck,
   assertSelfCheckModel,
+  asAgentBackend,
   selfCheckModelFor,
   quoted,
   removeCards,
@@ -515,7 +516,7 @@ function selfCheckSettings(job: Job, deps: WritingJobDeps): JobAgentSettings | u
   if (deps.selfCheck === false) return undefined
   if (deps.selfCheck) return deps.selfCheck
   if ((deps.env ?? process.env).RIVER_SELF_CHECK === "off") return undefined
-  return { model: selfCheckModelFor(job.model, deps.selfCheckModel), backend: job.backend }
+  return { model: selfCheckModelFor(job.model, deps.selfCheckModel), backend: asAgentBackend(job.backend) }
 }
 
 export const TABLE_READ_ASK = "Table read."
