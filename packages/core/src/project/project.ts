@@ -2,9 +2,13 @@ import { existsSync, realpathSync } from "node:fs"
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join, relative, resolve, sep } from "node:path"
 import { z } from "zod"
+import { IMAGE_ASPECT_RATIOS, IMAGE_BACKGROUNDS, IMAGE_SIZES } from "../assets/assets"
 import type { Project, RiverManifest } from "./types"
+import { safePath } from "./safe-path"
 import type { Diagnostic, StateSchema, Story } from "../story/types"
 import { parseTwee3, writeTwee3 } from "../formats/twee3"
+
+export { safePath } from "./safe-path"
 
 export const DEFAULT_EDITABLE = ["data/**", "tools/shots/**"]
 
@@ -27,6 +31,18 @@ const CopyBudgetSchema = z.object({
   hintChars: budget,
 })
 
+const IMAGE_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/
+const ImageGenSchema = z.object({
+  provider: z.string().min(1).max(40).optional(),
+  model: z.string().regex(IMAGE_MODEL_ID).optional(),
+  assetsDir: z.string().min(1).optional(),
+  aspectRatio: z.enum(IMAGE_ASPECT_RATIOS).optional(),
+  size: z.enum(IMAGE_SIZES).optional(),
+  background: z.enum(IMAGE_BACKGROUNDS).optional(),
+  count: z.number().int().min(1).max(5).optional(),
+  stylePrompt: z.string().max(4000).optional(),
+})
+
 const ManifestSchema = z.object({
   name: z.string(),
   engine: z.string(),
@@ -38,6 +54,7 @@ const ManifestSchema = z.object({
   editable: z.array(z.string()).default(DEFAULT_EDITABLE),
   checkData: z.string().min(1).optional(),
   copyBudgets: z.record(z.string(), CopyBudgetSchema).optional(),
+  imageGen: ImageGenSchema.optional(),
 })
 
 const engine = z.boolean().optional()
@@ -82,34 +99,6 @@ export async function loadProject(root: string): Promise<Project> {
   if (!parsed.success) throw new Error(`river.json at ${path} is invalid:\n${z.prettifyError(parsed.error)}`)
   const manifest: RiverManifest = parsed.data
   return { root: abs, manifest }
-}
-
-const caseInsensitive = process.platform === "win32" || process.platform === "darwin"
-const norm = (p: string) => (caseInsensitive ? p.toLowerCase() : p)
-
-function isInside(root: string, p: string): boolean {
-  const r = norm(root)
-  const q = norm(p)
-  return q === r || q.startsWith(r.endsWith(sep) ? r : r + sep)
-}
-
-/** Resolve rel inside the root. Throws if the result is outside the root (after resolving .. and symlinks). */
-export function safePath(project: Pick<Project, "root">, rel: string): string {
-  const root = realpathSync(project.root)
-  const target = resolve(root, rel)
-  // Resolve symlinks on the deepest part of the path that exists.
-  let existing = target
-  const rest: string[] = []
-  while (!existsSync(existing)) {
-    const parent = dirname(existing)
-    if (parent === existing) break
-    rest.unshift(existing.slice(parent.length).replace(/^[\\/]+/, ""))
-    existing = parent
-  }
-  const real = existsSync(existing) ? realpathSync(existing) : existing
-  const full = rest.length > 0 ? join(real, ...rest) : real
-  if (!isInside(root, full)) throw new Error(`path "${rel}" is outside the project root`)
-  return full
 }
 
 export async function loadSchema(project: Project): Promise<StateSchema> {
