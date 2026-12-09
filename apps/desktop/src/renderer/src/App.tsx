@@ -1,5 +1,5 @@
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react"
-import type { AgentStatus, CanvasTheme, PlaySnapshot, ProjectInfo, StoryDTO, ViewId } from "../../shared/api"
+import type { AgentStatus, CanvasTheme, ImageGenStatus, PlaySnapshot, ProjectInfo, StoryDTO, ViewId } from "../../shared/api"
 import { SettingsDialog } from "./components/SettingsDialog"
 import { cx, errorText, isSmoke } from "./util"
 import { CanvasView } from "./views/CanvasView"
@@ -127,6 +127,7 @@ export function App() {
   const [storyTick, setStoryTick] = useState<{ rel: string; n: number } | null>(null)
   const [agentCtx, setAgentCtx] = useState<AgentContext>({ mode: "story" })
   const [agentStatus, setAgentStatus] = useState<AgentStatus | null>(null)
+  const [imageStatus, setImageStatus] = useState<ImageGenStatus | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [board, setBoard] = useState<string | null>(null)
   const [canvasTheme, setCanvasTheme] = useState<CanvasTheme>("paper")
@@ -142,6 +143,7 @@ export function App() {
     // A manifest change reloads the project too; only a newly opened project picks its board.
     if (rootRef.current !== p.root) setBoard(p.board)
     rootRef.current = p.root
+    void window.river.imageGenStatus().then(setImageStatus, () => undefined)
   }, [])
 
   const chooseCanvasTheme = (t: CanvasTheme) => {
@@ -155,6 +157,7 @@ export function App() {
       setCanvasTheme(t)
       applyProject(p)
     })
+    void window.river.imageGenStatus().then(setImageStatus, () => undefined)
     void window.river.agentStatus().then(setAgentStatus, () =>
       setAgentStatus({
         available: false,
@@ -329,14 +332,30 @@ export function App() {
             storyStale={storyStale && playSnap !== null}
           />
         ) : view === "canvas" ? (
-          <CanvasView board={openBoard} onBoard={setBoard} storyTick={storyTick} theme={canvasTheme} onTheme={chooseCanvasTheme} />
+          <CanvasView
+            board={openBoard}
+            onBoard={setBoard}
+            storyTick={storyTick}
+            theme={canvasTheme}
+            onTheme={chooseCanvasTheme}
+            imageStatus={imageStatus}
+            onOpenSettings={() => setSettingsOpen(true)}
+          />
         ) : view === "frames" ? (
           <FramesView tick={framesTick} board={openBoard} onAgent={onAgentIntent} onOpenBoard={() => setView("canvas")} />
         ) : (
           <AgentView session={agent} status={agentStatus} onStatus={setAgentStatus} ctx={agentCtx} setCtx={setAgentCtx} storyRel={storyRel || undefined} onSettings={() => setSettingsOpen(true)} />
         )}
       </div>
-      {settingsOpen && <SettingsDialog status={agentStatus} onStatus={setAgentStatus} onClose={() => setSettingsOpen(false)} />}
+      {settingsOpen && (
+        <SettingsDialog
+          status={agentStatus}
+          onStatus={setAgentStatus}
+          imageStatus={imageStatus}
+          onImageStatus={setImageStatus}
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
     </div>
   )
 }

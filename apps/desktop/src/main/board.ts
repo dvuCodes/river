@@ -22,6 +22,7 @@ import {
   deleteMark,
   edgeFile,
   ensureBoard,
+  jobAssetName,
   jobKind,
   listBoards,
   listCaptures,
@@ -37,6 +38,7 @@ import {
   openMarks,
   placeRow,
   replyToMark,
+  safePath,
   saveCard,
   saveEdge,
   saveJob,
@@ -122,6 +124,8 @@ async function jobView(p: Project, jobId: string): Promise<{ job: ConceptJob } |
         error,
         scripts,
         ...(job.takes ? { takes: job.takes } : {}),
+        ...(job.assets ? { assets: job.assets } : {}),
+        ...(job.assetSpec ? { assetSpec: job.assetSpec } : {}),
         revisable: await jobRevisable(p.root, job),
         ...(looking ? { looking } : {}),
         ...(log ? { log } : {}),
@@ -158,6 +162,30 @@ async function conceptView(p: Project, card: Card): Promise<CardView> {
   const { jobId } = card.pending
   const image = await imageAt(p, join(p.root, ".river", "jobs", jobId, `render${suffix}.png`))
   return { kind: "concept", id: card.ref, ...image, ...(await jobView(p, jobId)) }
+}
+
+/** An AI asset card: pending image in .river/jobs/<id>/asset[_v].png, or settled file at card.ref. */
+async function assetView(p: Project, card: Card): Promise<CardView> {
+  if (card.variant !== undefined && !VARIANT.test(card.variant)) {
+    return { kind: "asset", id: card.ref, missing: `Unknown variant ${JSON.stringify(card.variant)} (a to e).` }
+  }
+  if (!card.pending) {
+    try {
+      const abs = safePath(p, card.ref)
+      return { kind: "asset", id: card.ref, acceptedPath: card.ref, ...(await imageAt(p, abs)) }
+    } catch (e) {
+      return { kind: "asset", id: card.ref, acceptedPath: card.ref, missing: e instanceof Error ? e.message : String(e) }
+    }
+  }
+  const { jobId } = card.pending
+  const jobResult = await jobView(p, jobId)
+  const asset = "job" in jobResult ? jobResult.job.assets?.find((a) => a.variant === card.variant) : undefined
+  if (asset?.render && !asset.render.ok) {
+    return { kind: "asset", id: card.ref, ...jobResult }
+  }
+  const fileName = asset?.file ?? jobAssetName(card.variant)
+  const image = await imageAt(p, join(p.root, ".river", "jobs", jobId, fileName))
+  return { kind: "asset", id: card.ref, ...image, ...jobResult }
 }
 
 /** First prose lines of a passage: no rule lines, no choice lines, links reduced to their labels. */
@@ -232,6 +260,9 @@ export function cardResolver(p: Project) {
       }
       case "concept":
         view = await conceptView(p, card)
+        break
+      case "asset":
+        view = await assetView(p, card)
         break
       default: {
         const job = card.pending ? await jobView(p, card.pending.jobId) : undefined

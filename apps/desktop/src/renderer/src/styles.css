@@ -2041,7 +2041,9 @@ input[type="checkbox"] {
 
 /* dialog */
 .dialog {
-  width: 440px;
+  width: 480px;
+  max-height: 90vh;
+  overflow: auto;
   padding: 0;
   border: 1px solid var(--line);
   border-radius: 10px;
@@ -2133,6 +2135,43 @@ input[type="checkbox"] {
   margin: 0;
   font-size: 12px;
   font-weight: 600;
+}
+.settings-image-gen {
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius);
+  padding: 8px 10px 10px;
+  margin: 4px 0 0;
+  gap: 8px;
+}
+.settings-image-gen legend {
+  font-weight: 600;
+  padding: 0 4px;
+}
+.image-gen-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.image-gen-defaults {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.image-key-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.image-key-row input {
+  flex: 1;
+  min-width: 0;
+}
+.image-gen-advanced {
+  font-size: 11.5px;
+}
+.image-gen-advanced summary {
+  cursor: pointer;
+  color: var(--muted);
+  user-select: none;
+  margin-bottom: 6px;
 }
 
 /* ---------- stage 3B: playtest interrupts and hints ---------- */

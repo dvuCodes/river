@@ -2,6 +2,7 @@ import { Handle, type Node, type NodeProps, NodeResizeControl, Position, ResizeC
 import { type ReactNode, createContext, memo, useContext, useEffect, useRef, useState } from "react"
 import type { Mark } from "@river/core"
 import type { BoardCard, CardDTO, ConceptJob, ImageSize } from "../../../shared/api"
+import { modelLabel } from "../models"
 import { cx, liveClaim } from "../util"
 import { type Pt, arrowPath, bounds, markBox, pointsOf, smoothPath, strokesOf } from "./geometry"
 
@@ -23,8 +24,8 @@ export interface CanvasActions {
   review(jobId: string): void
   /** Ask why not, then dismiss a job's whole answer. */
   dismissJob(jobId: string): void
-  /** A new answer to the user's replies on the mark: reviseJob for a concept job, reviseWritingJob for a writing job. */
-  reviseJob(jobId: string, kind: "concept" | "writing"): Promise<void>
+  /** A new answer to the user's replies on the mark: dispatches concept, writing, or asset revise. */
+  reviseJob(jobId: string, kind: "concept" | "writing" | "asset"): Promise<void>
   /** Show the runner's log of a job started outside the app. */
   viewLog(jobId: string): void
 }
@@ -161,16 +162,24 @@ function JobBar({ job, cardId }: { job: ConceptJob; cardId: string }) {
   const actions = useContext(Actions)!
   const { busy, act } = useJobAction(cardId)
   const writing = job.kind === "writing"
+  const asset = job.kind === "asset"
   const scripts = job.scripts ?? []
   const rendered = scripts.filter((s) => s.render?.ok).length
   const failed = scripts.filter((s) => s.render && !s.render.ok).length
   const takes = job.takes ?? []
+  const assets = job.assets ?? []
+  const renderedAssets = assets.filter((a) => a.render?.ok).length
+  const failedAssets = assets.filter((a) => a.render && !a.render.ok).length
   let line: ReactNode
   switch (job.status) {
     case "queued":
     case "running":
       // A writing job's table read also runs inside "running", after the takes are written.
-      line = <p className="job-line is-working">{writing ? "✦ The story writer is drafting…" : "✦ The concept artist is drawing…"}</p>
+      line = (
+        <p className="job-line is-working">
+          {asset ? "✦ Generating image asset options…" : writing ? "✦ The story writer is drafting…" : "✦ The concept artist is drawing…"}
+        </p>
+      )
       break
     case "approval":
       line = <p className="job-line">✦ {scripts.length > 1 ? `${scripts.length} scripts are` : "A script is"} waiting for you to review</p>
@@ -185,7 +194,13 @@ function JobBar({ job, cardId }: { job: ConceptJob; cardId: string }) {
       )
       break
     case "answered":
-      line = writing ? (
+      line = asset ? (
+        failedAssets > 0 ? (
+          <p className="job-line">{renderedAssets} generated, {failedAssets} failed</p>
+        ) : renderedAssets > 1 ? (
+          <p className="job-line">{renderedAssets} options: keep what fits</p>
+        ) : null
+      ) : writing ? (
         takes.length > 0 ? <p className="job-line">{takes.length > 1 ? `${takes.length} takes: keep the one you want` : "One take: keep it, or reply on the mark"}</p> : null
       ) : failed > 0 ? (
         <p className="job-line">{rendered} rendered, {failed} failed to render</p>
@@ -203,7 +218,7 @@ function JobBar({ job, cardId }: { job: ConceptJob; cardId: string }) {
     <div className="job-bar" data-job-status={job.status}>
       {line}
       <div className="concept-actions">
-        {!writing && job.status === "approval" && (
+        {!writing && !asset && job.status === "approval" && (
           <button className="btn btn-primary nodrag" data-action="review" onClick={() => actions.review(job.id)}>
             Review {scripts.length > 1 ? `${scripts.length} scripts` : "script"}
           </button>
@@ -218,9 +233,14 @@ function JobBar({ job, cardId }: { job: ConceptJob; cardId: string }) {
             View log
           </button>
         )}
-        {!writing && job.status === "answered" && rendered > 0 && (
+        {!writing && !asset && job.status === "answered" && rendered > 0 && (
           <button className="btn btn-primary nodrag" data-action="accept" disabled={busy} onClick={() => act(() => window.river.jobAccept(job.id))}>
             {rendered > 1 ? "Accept all" : "Accept"}
+          </button>
+        )}
+        {asset && job.status === "answered" && renderedAssets > 0 && (
+          <button className="btn btn-primary nodrag" data-action="accept" disabled={busy} onClick={() => act(() => window.river.assetJobAccept(job.id))}>
+            {renderedAssets > 1 ? "Accept all" : "Accept"}
           </button>
         )}
         {job.revisable && (
@@ -228,8 +248,14 @@ function JobBar({ job, cardId }: { job: ConceptJob; cardId: string }) {
             className="btn nodrag"
             data-action="revise"
             disabled={busy}
-            title={writing ? "Answer your replies on the mark with new takes" : "Answer your replies on the mark with a new set of options"}
-            onClick={() => act(() => actions.reviseJob(job.id, writing ? "writing" : "concept"))}
+            title={
+              asset
+                ? "Regenerate image asset options from your replies on the mark"
+                : writing
+                  ? "Answer your replies on the mark with new takes"
+                  : "Answer your replies on the mark with a new set of options"
+            }
+            onClick={() => act(() => actions.reviseJob(job.id, asset ? "asset" : writing ? "writing" : "concept"))}
           >
             Revise
           </button>
@@ -302,6 +328,113 @@ function ConceptBody({ card, view, frame }: { card: BoardCard; view: ConceptView
   )
 }
 
+type AssetView = Extract<CardDTO["view"], { kind: "asset" }>
+
+/** Generated image asset option (pending job option or accepted asset file), with checkerboard preview & Keep / Save to controls. */
+function AssetBody({ card, view, frame }: { card: BoardCard; view: AssetView; frame(content: ReactNode): ReactNode }) {
+  const notes = useContext(AnswerNotes)
+  const { busy, act } = useJobAction(card.id)
+  const [savingTo, setSavingTo] = useState(false)
+  const [outPath, setOutPath] = useState("")
+  const jobId = card.pending?.jobId
+  const image = <CardImage url={view.url} size={view.size} alt={card.caption ?? view.acceptedPath ?? `Asset ${view.id}`} />
+  const isTransparent = !card.pending || view.job?.assetSpec?.background !== "opaque"
+  const preview = isTransparent ? <div className="asset-checkerboard">{image}</div> : image
+  if (!jobId) return frame(preview)
+  if (view.missing || !view.job) return <p className="cnode-missing">{view.missing ?? "The job is missing."}</p>
+  const job = view.job
+  const record = job.assets?.find((a) => a.variant === card.variant)
+  const placeholder = (text: string, working = true) => frame(<div className={cx("concept-wait", working && "is-working")}>{text}</div>)
+  let body: ReactNode
+  if (record?.render && !record.render.ok) {
+    body = frame(
+      <div className="render-error nodrag nowheel">
+        <b>Could not generate this option</b>
+        <pre>{record.render.error}</pre>
+      </div>,
+    )
+  } else {
+    switch (job.status) {
+      case "queued":
+      case "running":
+        body = view.url ? frame(preview) : placeholder("✦ generating…")
+        break
+      case "failed":
+        body = placeholder("No image", false)
+        break
+      default: {
+        const keepable = job.status === "answered" && record?.render?.ok && card.variant
+        body = (
+          <>
+            {frame(
+              <>
+                {preview}
+                {keepable && (
+                  <button
+                    className="keep-chip nodrag"
+                    data-action="keep"
+                    disabled={busy}
+                    title="Accept this asset option into your project"
+                    onClick={() => act(() => window.river.assetJobAccept(job.id, { variants: [card.variant!] }))}
+                  >
+                    Keep {card.label ?? card.variant!.toUpperCase()}
+                  </button>
+                )}
+              </>,
+            )}
+            {keepable && (
+              <div className="asset-save-tools">
+                <button
+                  type="button"
+                  className="btn-link nodrag"
+                  disabled={busy}
+                  onClick={() => setSavingTo((v) => !v)}
+                >
+                  {savingTo ? "Hide save path" : "Save to…"}
+                </button>
+                {savingTo && (
+                  <form
+                    className="asset-save-row nodrag nowheel"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onSubmit={(e) => {
+                      e.preventDefault()
+                      const target = outPath.trim()
+                      if (!target) return
+                      void act(async () => {
+                        await window.river.assetJobAccept(job.id, { variants: [card.variant!], outFile: target })
+                        setSavingTo(false)
+                      })
+                    }}
+                  >
+                    <input
+                      type="text"
+                      className="nodrag nowheel"
+                      value={outPath}
+                      disabled={busy}
+                      placeholder={`${job.assetSpec?.targetDir ?? "assets/generated"}/name.png`}
+                      onChange={(e) => setOutPath(e.target.value)}
+                      onKeyDown={(e) => e.stopPropagation()}
+                    />
+                    <button type="submit" className="btn btn-primary" disabled={busy || !outPath.trim()}>
+                      Save
+                    </button>
+                  </form>
+                )}
+              </div>
+            )}
+          </>
+        )
+      }
+    }
+  }
+  return (
+    <div className="concept asset" data-job-status={job.status} data-variant={card.variant ?? ""}>
+      {body}
+      {!notes.has(job.id) && <JobBar job={job} cardId={card.id} />}
+    </div>
+  )
+}
+
 type NoteView = Extract<CardDTO["view"], { kind: "note" }>
 
 /**
@@ -360,6 +493,17 @@ function captionOf(card: BoardCard, view: CardDTO["view"]): ReactNode {
       )
     case "concept":
       return <span className="mono">concepts/{view.id}/</span>
+    case "asset": {
+      const model = view.job?.assetSpec?.model
+      const dims = view.size ? `${view.size.w}×${view.size.h}` : null
+      return (
+        <>
+          <span className="mono">{view.acceptedPath ?? view.id}</span>
+          {dims && <span> · {dims}</span>}
+          {model && <span> · {modelLabel(model)}</span>}
+        </>
+      )
+    }
     default:
       return null
   }
@@ -493,13 +637,19 @@ export const CardView = memo(function CardView({ id, data, selected }: NodeProps
     default: {
       body = (
         <>
-          {view.kind === "concept" ? <ConceptBody card={card} view={view} frame={frame} /> : frame(<CardImage url={view.url} size={view.size} alt={card.caption ?? card.source?.title ?? view.kind} />)}
+          {view.kind === "concept" ? (
+            <ConceptBody card={card} view={view} frame={frame} />
+          ) : view.kind === "asset" ? (
+            <AssetBody card={card} view={view} frame={frame} />
+          ) : (
+            frame(<CardImage url={view.url} size={view.size} alt={card.caption ?? card.source?.title ?? view.kind} />)
+          )}
           <Caption id={id} card={card} view={view} />
         </>
       )
     }
   }
-  const imageLike = view.kind === "ref" || view.kind === "frame" || view.kind === "concept"
+  const imageLike = view.kind === "ref" || view.kind === "frame" || view.kind === "concept" || view.kind === "asset"
   // "cnode-frame" is the image box inside every image card, so a frame card's own class cannot be that.
   return (
     <div className={cx("cnode", card.kind === "frame" ? "cnode-shot" : `cnode-${card.kind}`, imageLike && "cnode-image", agent ? "by-agent" : "by-you", selected && "is-selected", pending && "is-pending")}>

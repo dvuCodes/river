@@ -14,8 +14,8 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import "@fontsource/caveat/600.css"
 import type { Card, Edge, Mark, MarkShape } from "@river/core"
-import type { BoardDTO, CanvasTheme, CardDTO, StagedImage } from "../../../shared/api"
-import { AskBox, BoardPill, DismissDialog, type JumpItem, Lightbox, type LightboxItem, MarkPanel, QuickJump, RefForm, SelectionBar, TextPanel, TOOLS, type Tool, ToolBar, ZoomControls } from "../canvas/chrome"
+import type { BoardDTO, CanvasTheme, CardDTO, ImageGenStatus, StagedImage } from "../../../shared/api"
+import { AskBox, BoardPill, DismissDialog, type JobKindName, type JumpItem, Lightbox, type LightboxItem, MarkPanel, QuickJump, RefForm, SelectionBar, TextPanel, TOOLS, type Tool, ToolBar, ZoomControls } from "../canvas/chrome"
 import { type Pt, type Rect, anchorsFor, bounds, ellipsePoints, flatten, grow, intersects, markBox, readingOrder, translatePath } from "../canvas/geometry"
 import { type Step, createHistory } from "../canvas/history"
 import { LinkEdge, type LinkEdgeType, linkEdge } from "../canvas/LinkEdge"
@@ -73,8 +73,15 @@ const isTyping = (el: EventTarget | null) => {
 
 function imageOf(dto: CardDTO | undefined): LightboxItem | undefined {
   const v = dto?.view
-  if (!dto || !v || (v.kind !== "ref" && v.kind !== "frame" && v.kind !== "concept") || !v.url) return undefined
-  const fallback = v.kind === "frame" ? `${v.shotId}${v.frame !== undefined ? ` · frame ${v.frame + 1}` : ""}` : v.kind === "concept" ? v.id : ""
+  if (!dto || !v || (v.kind !== "ref" && v.kind !== "frame" && v.kind !== "concept" && v.kind !== "asset") || !v.url) return undefined
+  const fallback =
+    v.kind === "frame"
+      ? `${v.shotId}${v.frame !== undefined ? ` · frame ${v.frame + 1}` : ""}`
+      : v.kind === "concept"
+        ? v.id
+        : v.kind === "asset"
+          ? v.acceptedPath ?? v.id
+          : ""
   return { id: dto.card.id, url: v.url, caption: dto.card.caption || dto.card.source?.title || fallback }
 }
 
@@ -147,6 +154,8 @@ function titleOf(dto: CardDTO): string {
       return view.shotId
     case "concept":
       return `concept ${view.id}${card.variant ? ` (${card.variant})` : ""}`
+    case "asset":
+      return `asset ${view.acceptedPath ?? view.id}${card.variant ? ` (${card.variant})` : ""}`
     case "ref":
       return card.source?.title ?? "reference"
     default:
@@ -171,6 +180,8 @@ interface CanvasProps {
   storyTick: { rel: string; n: number } | null
   theme: CanvasTheme
   onTheme(t: CanvasTheme): void
+  imageStatus: ImageGenStatus | null
+  onOpenSettings(): void
 }
 
 function CanvasInner(props: CanvasProps) {
@@ -468,7 +479,12 @@ function CanvasInner(props: CanvasProps) {
       fail,
       review: (jobId) => void window.river.jobReview(jobId).catch(fail),
       dismissJob: setDismissing,
-      reviseJob: (jobId, kind) => (kind === "writing" ? window.river.writeJobRevise(jobId) : window.river.jobRevise(jobId)),
+      reviseJob: (jobId, kind) =>
+        kind === "writing"
+          ? window.river.writeJobRevise(jobId)
+          : kind === "asset"
+            ? window.river.assetJobRevise(jobId)
+            : window.river.jobRevise(jobId),
       viewLog: setLogOf,
     }),
     [commit, refresh, fail],
@@ -805,7 +821,7 @@ function CanvasInner(props: CanvasProps) {
   }
   /** The kind of the job being dismissed, from any of its cards on the board. */
   const dismissingKind = dismissing
-    ? Object.values(state?.cards ?? {}).reduce<"concept" | "writing" | undefined>((k, d) => k ?? (d.card.pending?.jobId === dismissing && "job" in d.view ? d.view.job?.kind : undefined), undefined)
+    ? Object.values(state?.cards ?? {}).reduce<JobKindName | undefined>((k, d) => k ?? (d.card.pending?.jobId === dismissing && "job" in d.view ? d.view.job?.kind : undefined), undefined)
     : undefined
   const images = lightbox ? readingOrder(cardList.filter((d) => imageOf(d)).map((d) => ({ id: d.card.id, rect: boardRect(d) }))) : []
   const ref = refs[0]
@@ -960,10 +976,20 @@ function CanvasInner(props: CanvasProps) {
             onShowAnswer={() => showAnswer(soleMark.id)}
             cardTitle={cardTitle}
             onPassage={soleMark.anchors.some((a) => state?.cards[a]?.card.kind === "passage")}
+            imageStatus={props.imageStatus}
+            onOpenSettings={props.onOpenSettings}
             onAsk={() => window.river.jobStart(board, soleMark.id).catch(fail)}
             onAskWriter={() => window.river.writeJobStart(board, soleMark.id).catch(fail)}
+            onAskAsset={(opts) => window.river.assetJobStart(board, soleMark.id, opts).catch(fail)}
             onReply={(text) => reply(soleMark.id, text).catch(fail)}
-            onRevise={(jobId, kind) => (kind === "writing" ? window.river.writeJobRevise(jobId) : window.river.jobRevise(jobId)).catch(fail)}
+            onRevise={(jobId, kind) =>
+              (kind === "writing"
+                ? window.river.writeJobRevise(jobId)
+                : kind === "asset"
+                  ? window.river.assetJobRevise(jobId)
+                  : window.river.jobRevise(jobId)
+              ).catch(fail)
+            }
             onSettle={(status, text) => settleMark(soleMark.id, status, text).catch(fail)}
             onClose={() => setSelected(() => false)}
             onDelete={() => deleteItems([soleMark.id])}
@@ -1002,12 +1028,13 @@ function CanvasInner(props: CanvasProps) {
         {logOf && <TextPanel title="Job log" sub={`.river/logs/${logOf}.log`} load={loadLog} onClose={() => setLogOf(null)} />}
         {dismissing && (
           <DismissDialog
-            writing={dismissingKind === "writing"}
+            kind={dismissingKind}
             onCancel={() => setDismissing(null)}
             onDismiss={async (reason) => {
               const jobId = dismissing
-              // Core's dismissJob takes either kind; a writing job's reason goes into .river/voice.md.
+              // Writing dismiss reasons go into .river/voice.md; concept into .river/brief.md.
               if (dismissingKind === "writing") await window.river.writeJobDismiss(jobId, reason || undefined)
+              else if (dismissingKind === "asset") await window.river.assetJobDismiss(jobId, reason || undefined)
               else await window.river.jobDismiss(jobId, reason || undefined)
               // The job removes its own cards and connectors; the watcher brings that in, this is only quicker.
               for (const d of Object.values(stateRef.current?.cards ?? {})) if (d.card.pending?.jobId === jobId) putCard(d.card.id, null)

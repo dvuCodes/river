@@ -71,9 +71,12 @@ import type {
   AgentPrefsUpdate,
   AgentStartRequest,
   AgentStatus,
+  AssetJobOptions,
   CanvasTheme,
   CaptureDTO,
   FramesDTO,
+  ImageGenPrefsInput,
+  ImageGenStatus,
   JobDTO,
   OpenStateDTO,
   PathsResultDTO,
@@ -82,9 +85,10 @@ import type {
   StoryDTO,
 } from "../shared/api"
 import { asciiLine } from "../shared/approval"
-import { type JobApi, type WritingApi, loadAgent } from "./agent"
+import { type AssetApi, type JobApi, type WritingApi, loadAgent } from "./agent"
 import { type Approvals, registerApproval } from "./approval"
 import { passageDTO, storyDTO } from "./dto"
+import { buildImageGenStatus } from "./imageGenPrefs"
 import * as settings from "./settings"
 import { boardHandlers, closeRowGap, jobLogFile, jobRevisable, lookingJobs } from "./board"
 import { type ProjectWatch, noteOwnWrite, watchProject } from "./watch"
@@ -422,6 +426,37 @@ async function writingApi(): Promise<WritingApi> {
   return agent.writing
 }
 
+async function assetsApi(): Promise<AssetApi> {
+  const agent = await loadAgent()
+  if (!agent.assets) throw new Error(agent.assetsReason ?? "Asset generation is unavailable.")
+  return agent.assets
+}
+
+async function imageGenStatus(): Promise<ImageGenStatus> {
+  const agent = await loadAgent()
+  const providers = agent.assets?.listImageProviders() ?? []
+  const prefs = settings.getImageGenPrefs()
+  const projectImageGen = project?.manifest.imageGen
+  const encryptionAvailable = await settings.encryptionAvailable()
+  const preliminary = buildImageGenStatus({
+    prefs,
+    projectImageGen,
+    providers,
+    hasStoredKey: false,
+    encryptionAvailable,
+  })
+  const hasStoredKey = settings.hasImageApiKey(preliminary.provider)
+  const envKeyName = agent.assets ? agent.assets.resolveImageApiKey(preliminary.provider, undefined, process.env).envKey : undefined
+  return buildImageGenStatus({
+    prefs,
+    projectImageGen,
+    providers,
+    hasStoredKey,
+    envKeyName,
+    encryptionAvailable,
+  })
+}
+
 /** A passage named `name` with `rawText` as its body, parsed as the story file parses it (river-mcp's story_add_passage does the same). */
 function newPassage(name: string, tags: readonly string[], rawText: string, file: string) {
   const escape = (x: string) => x.replace(/[\\[\]{}]/g, (c) => `\\${c}`)
@@ -628,6 +663,22 @@ export function registerIpc(windowGetter: () => BrowserWindow | null, opts: { jo
     settings.clearApiKey()
     return agentStatus()
   })
+  handle("imageGen:status", () => imageGenStatus())
+  handle("settings:setImageGenPrefs", async (p: ImageGenPrefsInput) => {
+    const providers = (await assetsApi()).listImageProviders()
+    settings.setImageGenPrefs(p, providers)
+    return imageGenStatus()
+  })
+  handle("settings:setImageApiKey", async (provider: string, key: string) => {
+    const valid = (await assetsApi()).getImageProvider(provider).id
+    await settings.setImageApiKey(valid, key)
+    return imageGenStatus()
+  })
+  handle("settings:clearImageApiKey", async (provider: string) => {
+    const valid = (await assetsApi()).getImageProvider(provider).id
+    settings.clearImageApiKey(valid)
+    return imageGenStatus()
+  })
   handle("agent:start", async (req: AgentStartRequest) => {
     const p = need()
     const agent = await loadAgent()
@@ -682,18 +733,21 @@ export function registerIpc(windowGetter: () => BrowserWindow | null, opts: { jo
     }
   })
 
-  /** Jobs run in the background; one that fails before its job file exists (bad mark, no git) is thrown here. */
+  /** Watch .river/jobs before a new job file appears in it. */
+  const ensureJobsWatched = async () => {
+    const p = need()
+    const jobsDir = join(p.root, ".river", "jobs")
+    await mkdir(jobsDir, { recursive: true })
+    projectWatch?.add(jobsDir)
+    return p
+  }
   /** The settings and agent turn a job runs with, once the jobs folder is watched. */
   const jobSetup = async (): Promise<{ settings: JobAgentSettings; runTurn: RunTurn | undefined }> => {
-    const p = need()
+    await ensureJobsWatched()
     const agent = await loadAgent()
     const base: RunTurn | undefined = opts.jobDeps?.runTurn ?? agent.start
     const status = await agentStatus()
     const auth = await turnAuth(status)
-    // Watch the jobs folder before the first job file appears in it.
-    const jobsDir = join(p.root, ".river", "jobs")
-    await mkdir(jobsDir, { recursive: true })
-    projectWatch?.add(jobsDir)
     return { settings: { model: status.model, ...auth }, runTurn: base ? tracked(base) : undefined }
   }
   /** Let a job run on; a failure in its first moments (before its job file exists) is thrown to the caller. */
@@ -739,6 +793,47 @@ export function registerIpc(windowGetter: () => BrowserWindow | null, opts: { jo
   })
   handle("writeJob:dismiss", async (jobId: string, reason?: string) => {
     await (await writingApi()).dismissWritingJob(need().root, jobId, typeof reason === "string" && reason ? reason : undefined)
+  })
+  const runAssetJob = async (
+    optsArg: AssetJobOptions | undefined,
+    start: (assets: AssetApi, root: string, settings: AssetJobOptions & { apiKey?: string; baseUrl?: string; apiMode?: "interactions" | "generateContent" }) => Promise<unknown>,
+  ) => {
+    const p = await ensureJobsWatched()
+    const assets = await assetsApi()
+    const status = await imageGenStatus()
+    const provider = optsArg?.provider ?? status.provider
+    const storedKey = await settings.getImageApiKey(provider)
+    const model = optsArg?.model ?? (optsArg?.provider && optsArg.provider !== status.provider ? undefined : status.model)
+    const resolvedOpts = {
+      provider,
+      ...(model ? { model } : {}),
+      ...(storedKey ? { apiKey: storedKey } : {}),
+      ...(status.baseUrl ? { baseUrl: status.baseUrl } : {}),
+      ...(status.apiMode ? { apiMode: status.apiMode } : {}),
+      count: optsArg?.count ?? status.defaults.count,
+      aspectRatio: optsArg?.aspectRatio ?? status.defaults.aspectRatio,
+      size: optsArg?.size ?? status.defaults.size,
+      background: optsArg?.background ?? status.defaults.background,
+      targetDir: optsArg?.targetDir ?? status.defaults.targetDir,
+      ...(optsArg?.fromVariant ? { fromVariant: optsArg.fromVariant } : {}),
+    }
+    await background(start(assets, p.root, resolvedOpts), "asset job")
+  }
+  handle("assetJob:start", (board: string, markId: string, assetOpts?: AssetJobOptions) =>
+    runAssetJob(assetOpts, (assets, root, resolved) => assets.startAssetJob({ workspaceRoot: root, board, markId, ...resolved }, { signal: work.signal() })),
+  )
+  handle("assetJob:revise", (jobId: string, assetOpts?: AssetJobOptions) =>
+    runAssetJob(assetOpts, (assets, root, resolved) => assets.reviseAssetJob(root, jobId, resolved, { signal: work.signal() })),
+  )
+  handle("assetJob:accept", async (jobId: string, acceptOpts?: { variants?: string[]; outFile?: string; overwrite?: boolean }) => {
+    const p = need()
+    const { board } = await loadJob(p.root, jobId)
+    const options = acceptOpts?.variants ? (await loadBoard(p.root, board)).cards.filter((c) => c.pending?.jobId === jobId && c.kind === "asset") : []
+    await (await assetsApi()).acceptAssetJob(p.root, jobId, acceptOpts ?? {})
+    if (options.length > 1) await closeRowGap(p.root, board, options).catch((err: unknown) => console.warn("river: could not close the row after keeping an asset", err))
+  })
+  handle("assetJob:dismiss", async (jobId: string, reason?: string) => {
+    await (await assetsApi()).dismissAssetJob(need().root, jobId, typeof reason === "string" && reason ? reason : undefined)
   })
   handle("job:get", async (jobId: string): Promise<JobDTO> => {
     const p = need()

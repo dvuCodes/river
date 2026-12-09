@@ -8,6 +8,8 @@ import type {
   AgentMode,
   AgentModel,
   ClaudeCodeStatus,
+  GeminiApiMode,
+  ImageProviderInfo,
   PermissionDecision,
   PermissionRequest,
 } from "@river/agent"
@@ -16,7 +18,11 @@ import type {
   ChangePlan,
   CheckDataResult,
   Edge,
+  ImageAspectRatio,
+  ImageBackground,
+  ImageSizePreset,
   Job,
+  JobKind,
   Mark,
   Diagnostic,
   GameState,
@@ -25,6 +31,13 @@ import type {
   ShotDef,
   StateSchema,
 } from "@river/core"
+
+export const IMAGE_ASPECT_RATIOS: readonly ImageAspectRatio[] = ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"]
+export const IMAGE_SIZES: readonly ImageSizePreset[] = ["1K", "2K", "4K"]
+export const IMAGE_BACKGROUNDS: readonly ImageBackground[] = ["transparent", "opaque", "auto"]
+export const DEFAULT_ASSETS_DIR = "assets/generated"
+export const DEFAULT_IMAGE_PROVIDER = "gemini"
+export const DEFAULT_IMAGE_MODEL = "gemini-nano-banana-3"
 
 export type ViewId = "story-map" | "paths" | "playtest" | "canvas" | "frames" | "agent"
 export const VIEWS: readonly ViewId[] = ["story-map", "paths", "playtest", "canvas", "frames", "agent"]
@@ -206,6 +219,55 @@ export interface AgentPrefsUpdate {
   selfCheck?: boolean
 }
 
+export interface ImageGenDefaults {
+  aspectRatio: ImageAspectRatio
+  size: ImageSizePreset
+  background: ImageBackground
+  count: number
+  targetDir: string
+}
+
+export type ImageGenProviderDTO = ImageProviderInfo
+
+export interface ImageGenStatus {
+  provider: string
+  model: string
+  baseUrl?: string
+  apiMode?: GeminiApiMode
+  hasKey: boolean
+  keySource: "stored" | "env" | "none"
+  envKey?: string
+  encryptionAvailable: boolean
+  providers: ImageGenProviderDTO[]
+  defaults: ImageGenDefaults
+}
+
+export interface ImageGenPrefsInput {
+  provider?: string
+  model?: string
+  /** Empty string clears back to provider default endpoint. */
+  baseUrl?: string
+  /** Empty string clears back to model default API mode. */
+  apiMode?: GeminiApiMode | ""
+  aspectRatio?: ImageAspectRatio
+  size?: ImageSizePreset
+  background?: ImageBackground
+  count?: number
+  /** Empty string clears back to manifest/default assets directory. */
+  targetDir?: string
+}
+
+export interface AssetJobOptions {
+  provider?: string
+  model?: string
+  count?: number
+  aspectRatio?: ImageAspectRatio
+  size?: ImageSizePreset
+  background?: ImageBackground
+  targetDir?: string
+  fromVariant?: string
+}
+
 export interface AgentStartRequest {
   /** Chosen by the renderer so it can match events that arrive before agentStart resolves. */
   turnId: string
@@ -243,14 +305,28 @@ export type CardView =
       /** The pending card's job file could not be read. */
       missing?: string
     }
+  | {
+      kind: "asset"
+      id: string
+      url?: string
+      size?: ImageSize
+      /** Project-relative path once accepted. */
+      acceptedPath?: string
+      job?: ConceptJob
+      missing?: string
+    }
   /** A pending note is a job's answer note: it carries the job, for the answer's actions. */
   | { kind: "note"; job?: ConceptJob }
 
 export type ConceptJob = Pick<Job, "id" | "status" | "summary" | "error" | "scripts"> & {
-  /** "writing" for a story writer's job; absent or "concept" for the concept artist's. */
-  kind?: "concept" | "writing"
+  /** Job kind: "concept", "writing", or "asset". */
+  kind?: JobKind
   /** Writing jobs: the takes the writer offered, one note card each. */
   takes?: Job["takes"]
+  /** Asset jobs: generated option files and metadata. */
+  assets?: Job["assets"]
+  /** Asset jobs: generation settings recorded for the job. */
+  assetSpec?: Job["assetSpec"]
   /** The user replied on the mark since this answer, or the job failed: it can be revised. */
   revisable: boolean
   /** The agent is looking at the renders this app approved (the job is still "rendering"); jobStopLook ends it. */
@@ -423,6 +499,16 @@ export interface RiverApi {
   writeJobAccept(jobId: string, variant: string, saveExemplar?: boolean): Promise<void>
   /** `reason`, when given, goes into .river/voice.md under "Lines we cut". */
   writeJobDismiss(jobId: string, reason?: string): Promise<void>
+  // asset generation jobs (AI image assets, e.g. Nano Banana 3)
+  assetJobStart(board: string, markId: string, opts?: AssetJobOptions): Promise<void>
+  assetJobRevise(jobId: string, opts?: AssetJobOptions): Promise<void>
+  assetJobAccept(jobId: string, opts?: { variants?: string[]; outFile?: string; overwrite?: boolean }): Promise<void>
+  assetJobDismiss(jobId: string, reason?: string): Promise<void>
+  // image generation settings
+  imageGenStatus(): Promise<ImageGenStatus>
+  setImageGenPrefs(prefs: ImageGenPrefsInput): Promise<ImageGenStatus>
+  setImageApiKey(provider: string, key: string): Promise<ImageGenStatus>
+  clearImageApiKey(provider: string): Promise<ImageGenStatus>
   // agent
   agentStatus(): Promise<AgentStatus>
   agentStart(req: AgentStartRequest): Promise<string>
