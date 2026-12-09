@@ -12,6 +12,7 @@ export interface ImageGenerateInput {
   aspectRatio?: ImageAspectRatio
   size?: ImageSizePreset
   background?: ImageBackground
+  mimeType?: ImageMimeType
   references?: ImageReferenceInput[]
   /** Previous interaction id for native multi-turn refinement (e.g. Gemini Interactions API). */
   previousInteractionId?: string

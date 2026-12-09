@@ -172,6 +172,10 @@ export function parseGeminiGenerateContentResponse(raw: unknown, model: string):
 
 function buildInteractionsRequest(req: ImageGenerateInput, model: string, apiKey: string, baseUrl: string, apiRevision?: string) {
   const textPrompt = req.systemInstruction ? `${req.systemInstruction.trim()}\n\n${req.prompt}` : req.prompt
+  const mimeType = req.mimeType ?? "image/png"
+  if (req.background === "transparent" && mimeType === "image/jpeg") {
+    throw new Error("Transparent background requires image/png (JPEG does not support alpha transparency).")
+  }
   const input: JsonRecord[] = [
     ...(req.references ?? []).map((ref) => ({
       type: "image",
@@ -186,7 +190,7 @@ function buildInteractionsRequest(req: ImageGenerateInput, model: string, apiKey
     response_modalities: ["image"],
     response_format: {
       type: "image",
-      mime_type: "image/png",
+      mime_type: mimeType,
       aspect_ratio: req.aspectRatio ?? "1:1",
       image_size: req.size ?? "1K",
       ...(req.background ? { background: req.background } : {}),

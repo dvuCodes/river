@@ -305,4 +305,42 @@ describe("image provider registry and Gemini Nano Banana 3", () => {
     expect(sys.toLowerCase()).not.toContain("checkerboard")
     expect(sys.toLowerCase()).not.toContain("white background")
   })
+
+  it("forwards custom mimeType and rejects transparent+JPEG requests", async () => {
+    // Minimal SOI + SOF0 JPEG bytes so imageSizeFromBytes reads dimensions (320x240)
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0xf0, 0x01, 0x40, 0x01, 0x01, 0x11, 0x00])
+    const { baseUrl, requests } = await startStubServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" })
+      res.end(
+        JSON.stringify({
+          id: "int_jpg_1",
+          status: "completed",
+          output_image: { mime_type: "image/jpeg", data: jpeg.toString("base64") },
+        }),
+      )
+    })
+
+    await expect(
+      generateImage(
+        { prompt: "Transparent sprite", background: "transparent", mimeType: "image/jpeg" },
+        { apiKey: "test-key", baseUrl },
+      ),
+    ).rejects.toThrow(/Transparent background requires image\/png/)
+    expect(requests).toHaveLength(0)
+
+    const out = await generateImage(
+      { prompt: "Opaque backdrop", background: "opaque", mimeType: "image/jpeg" },
+      { apiKey: "test-key", baseUrl },
+    )
+    expect(out.mimeType).toBe("image/jpeg")
+    expect(out.width).toBe(320)
+    expect(out.height).toBe(240)
+    expect(requests[0]?.body.response_format).toEqual({
+      type: "image",
+      mime_type: "image/jpeg",
+      aspect_ratio: "1:1",
+      image_size: "1K",
+      background: "opaque",
+    })
+  })
 })
