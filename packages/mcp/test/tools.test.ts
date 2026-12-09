@@ -19,7 +19,7 @@ export const EXPECTED_TOOLS = [
   "mark_claim", "mark_reply", "board_add_note", "board_add_card", "board_connect", "board_place_row",
   "board_update_note", "board_remove_card", "concept_request",
   "story_outline", "story_read_passage", "story_search", "story_pacing", "story_sample_transcripts", "story_simulate", "voice_read",
-  "story_rename_passage", "story_delete_passage", "story_batch_edit", "voice_note", "writing_request",
+  "story_rename_passage", "story_delete_passage", "story_batch_edit", "voice_note", "writing_request", "asset_request",
 ]
 
 let dir: string
@@ -38,12 +38,12 @@ beforeEach(async () => {
 })
 
 describe("tool list", () => {
-  it("has the 44 contract names, with the write tools marked mutating", () => {
+  it("has the 45 contract names, with the write tools marked mutating", () => {
     expect([...tools.map((t) => t.name)].sort()).toEqual([...EXPECTED_TOOLS].sort())
-    expect(tools).toHaveLength(44)
+    expect(tools).toHaveLength(45)
     expect([...RIVER_TOOL_NAMES].sort()).toEqual([...EXPECTED_TOOLS, "concept_write", "writing_write"].sort())
     expect(tools.filter((t) => t.mutating).map((t) => t.name).sort()).toEqual(
-      ["story_write_passage", "story_add_passage", "review_reply", "plan_save", "implement_edit", "plan_mark_implemented", "frames_capture", "mark_claim", "mark_reply", "board_add_note", "board_add_card", "board_connect", "board_place_row", "board_update_note", "board_remove_card", "concept_request", "story_rename_passage", "story_delete_passage", "story_batch_edit", "voice_note", "writing_request"].sort(),
+      ["story_write_passage", "story_add_passage", "review_reply", "plan_save", "implement_edit", "plan_mark_implemented", "frames_capture", "mark_claim", "mark_reply", "board_add_note", "board_add_card", "board_connect", "board_place_row", "board_update_note", "board_remove_card", "concept_request", "story_rename_passage", "story_delete_passage", "story_batch_edit", "voice_note", "writing_request", "asset_request"].sort(),
     )
   })
 
@@ -51,11 +51,13 @@ describe("tool list", () => {
     const names = createRiverTools(project, { conceptId: "j_abc" }).map((t) => t.name)
     expect(names).toContain("concept_write")
     expect(names).not.toContain("concept_request")
+    expect(names).not.toContain("asset_request")
     expect(() => selectTools(createRiverTools(project, { conceptId: "j_abc" }), ["concept_request"])).toThrow(/a --concept server has no concept_request/)
   })
 
   it("refuses to write as the user or as River's own job role, per server and per review reply", async () => {
     expect(() => createRiverTools(project, { author: "concept-artist" })).toThrow(/River's own role/)
+    expect(() => createRiverTools(project, { author: "asset-artist" })).toThrow(/River's own role/)
     expect(() => createRiverTools(project, { author: " You " })).toThrow(/is the user/)
     await expect(call("review_reply", { threadId: "t_x", text: "hi", author: "you" })).rejects.toThrow(/is the user/)
     await expect(call("review_reply", { threadId: "t_x", text: "hi", author: "Concept-Artist" })).rejects.toThrow(/River's own role/)
