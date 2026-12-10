@@ -6,6 +6,7 @@ import { type BrowserWindow, dialog, ipcMain, shell } from "electron"
 import type {
   AgentEvent,
   AgentTurnRequest,
+  AntigravityCliStatus,
   AssetStudioSession,
   AudioProviderInfo,
   ClaudeCodeStatus,
@@ -18,7 +19,7 @@ import type {
   WritingJobDeps,
   WritingTakeView,
 } from "@river/agent"
-import { CLAUDE_MODELS, GEMINI_MODELS, isValidModel } from "@river/agent"
+import { ANTIGRAVITY_MODELS, CLAUDE_MODELS, GEMINI_MODELS, isValidModel } from "@river/agent"
 import {
   buildGodotSpriteFramesTres,
   checkGodotProject,
@@ -455,6 +456,9 @@ let claudeCheck: Promise<ClaudeCodeStatus | null> | undefined
 /** Last `gemini --version` result (never reads or stores OAuth tokens). */
 let geminiCache: GeminiCliStatus | null = null
 let geminiCheck: Promise<GeminiCliStatus | null> | undefined
+/** Last `agy models` result (never reads or stores credentials). */
+let antigravityCache: AntigravityCliStatus | null = null
+let antigravityCheck: Promise<AntigravityCliStatus | null> | undefined
 const CLI_STATUS_TIMEOUT_MS = 20_000
 
 async function claudeStatus(refresh: boolean): Promise<ClaudeCodeStatus | null> {
@@ -487,22 +491,53 @@ async function geminiStatus(refresh: boolean): Promise<GeminiCliStatus | null> {
   return geminiCheck
 }
 
+async function antigravityStatus(refresh: boolean): Promise<AntigravityCliStatus | null> {
+  if (antigravityCache && !refresh) return antigravityCache
+  antigravityCheck ??= (async () => {
+    const agent = await loadAgent()
+    if (!agent.antigravityStatus) return null
+    const timeout = new Promise<null>((r) => setTimeout(() => r(null), CLI_STATUS_TIMEOUT_MS))
+    const s = await Promise.race([agent.antigravityStatus(settings.getAgentPrefs().agyPath).catch(() => null), timeout])
+    if (s) antigravityCache = s
+    return antigravityCache
+  })().finally(() => {
+    antigravityCheck = undefined
+  })
+  return antigravityCheck
+}
+
 async function agentStatus(refreshCli = false): Promise<AgentStatus> {
   const agent = await loadAgent()
   const prefs = settings.getAgentPrefs()
-  const [claudeCode, geminiCli] = await Promise.all([claudeStatus(refreshCli), geminiStatus(refreshCli)])
+  const [claudeCode, geminiCli, antigravityCli] = await Promise.all([
+    claudeStatus(refreshCli),
+    geminiStatus(refreshCli),
+    antigravityStatus(refreshCli),
+  ])
   const hasGeminiKey = settings.hasGeminiApiKey()
   const fallback =
     claudeCode?.installed && claudeCode.loggedIn
       ? "claude-code"
-      : geminiCli?.installed && geminiCli.loggedIn
-        ? "gemini-cli"
-        : hasGeminiKey
-          ? "gemini-api"
-          : "api-key"
+      : antigravityCli?.installed && antigravityCli.loggedIn
+        ? "antigravity-cli"
+        : geminiCli?.installed && geminiCli.loggedIn
+          ? "gemini-cli"
+          : hasGeminiKey
+            ? "gemini-api"
+            : "api-key"
   const backend = prefs.backend ?? fallback
   const claudeModels = [...CLAUDE_MODELS]
   const geminiModels = [...GEMINI_MODELS]
+  const antigravityModels =
+    antigravityCli?.models && antigravityCli.models.length > 0
+      ? antigravityCli.models.map((m) => m.id)
+      : [...ANTIGRAVITY_MODELS]
+  const knownModels =
+    backend === "antigravity-cli"
+      ? antigravityModels
+      : backend === "gemini-api" || backend === "gemini-cli"
+        ? geminiModels
+        : claudeModels
   return {
     available: Boolean(agent.start),
     ...(agent.reason ? { reason: agent.reason } : {}),
@@ -512,20 +547,27 @@ async function agentStatus(refreshCli = false): Promise<AgentStatus> {
     backend,
     backendChosen: prefs.backend !== undefined,
     model: prefs.model,
-    knownModels: backend === "gemini-api" || backend === "gemini-cli" ? geminiModels : claudeModels,
+    knownModels,
     claudeModels,
     geminiModels,
+    antigravityModels,
     thinkingLevel: prefs.thinkingLevel,
     ...(prefs.selfCheckModel ? { selfCheckModel: prefs.selfCheckModel } : {}),
     ...(prefs.claudePath ? { claudePath: prefs.claudePath } : {}),
     ...(prefs.geminiPath ? { geminiPath: prefs.geminiPath } : {}),
+    ...(prefs.agyPath ? { agyPath: prefs.agyPath } : {}),
+    ...(prefs.googleCloudProject ? { googleCloudProject: prefs.googleCloudProject } : {}),
     selfCheck: prefs.selfCheck,
     claudeCode,
     geminiCli,
+    antigravityCli,
   }
 }
 
-type TurnAuth = Pick<AgentTurnRequest, "backend" | "apiKey" | "claudePath" | "geminiApiKey" | "geminiBaseUrl" | "geminiPath" | "thinkingLevel">
+type TurnAuth = Pick<
+  AgentTurnRequest,
+  "backend" | "apiKey" | "claudePath" | "geminiApiKey" | "geminiBaseUrl" | "geminiPath" | "agyPath" | "googleCloudProject" | "thinkingLevel"
+>
 
 async function turnAuth(status: AgentStatus): Promise<TurnAuth> {
   if (status.backend === "api-key") {
@@ -546,8 +588,15 @@ async function turnAuth(status: AgentStatus): Promise<TurnAuth> {
       thinkingLevel: status.thinkingLevel ?? "high",
     }
   }
+  if (status.backend === "antigravity-cli") {
+    return { backend: "antigravity-cli", ...(status.agyPath ? { agyPath: status.agyPath } : {}) }
+  }
   if (status.backend === "gemini-cli") {
-    return { backend: "gemini-cli", ...(status.geminiPath ? { geminiPath: status.geminiPath } : {}) }
+    return {
+      backend: "gemini-cli",
+      ...(status.geminiPath ? { geminiPath: status.geminiPath } : {}),
+      ...(status.googleCloudProject ? { googleCloudProject: status.googleCloudProject } : {}),
+    }
   }
   return { backend: "claude-code", ...(status.claudePath ? { claudePath: status.claudePath } : {}) }
 }
@@ -1137,7 +1186,7 @@ export function registerIpc(windowGetter: () => BrowserWindow | null, opts: { jo
   handle("settings:setAgentPrefs", (p: AgentPrefsUpdate) => {
     settings.setAgentPrefs(p)
     // A new CLI path needs a new status check.
-    return agentStatus(p.claudePath !== undefined || p.geminiPath !== undefined)
+    return agentStatus(p.claudePath !== undefined || p.geminiPath !== undefined || p.agyPath !== undefined)
   })
   handle("agent:setThinkingLevel", (level: ThinkingLevel) => {
     settings.setAgentPrefs({ thinkingLevel: level })
@@ -1145,6 +1194,10 @@ export function registerIpc(windowGetter: () => BrowserWindow | null, opts: { jo
   })
   handle("agent:setGeminiPath", (path: string) => {
     settings.setAgentPrefs({ geminiPath: path })
+    return agentStatus(true)
+  })
+  handle("agent:setAgyPath", (path: string) => {
+    settings.setAgentPrefs({ agyPath: path })
     return agentStatus(true)
   })
   handle("claude:signIn", async () => {
@@ -1155,7 +1208,13 @@ export function registerIpc(windowGetter: () => BrowserWindow | null, opts: { jo
   handle("agent:geminiSignIn", async () => {
     const agent = await loadAgent()
     if (!agent.geminiSignIn) throw new Error(agent.reason ?? "Gemini CLI sign-in is unavailable.")
-    await agent.geminiSignIn(settings.getAgentPrefs().geminiPath)
+    const prefs = settings.getAgentPrefs()
+    await agent.geminiSignIn(prefs.geminiPath, process.env, prefs.googleCloudProject)
+  })
+  handle("agent:antigravitySignIn", async () => {
+    const agent = await loadAgent()
+    if (!agent.antigravitySignIn) throw new Error(agent.reason ?? "Antigravity CLI sign-in is unavailable.")
+    await agent.antigravitySignIn(settings.getAgentPrefs().agyPath)
   })
   handle("agent:saveGeminiKey", async (key: string) => {
     await settings.setGeminiApiKey(key)

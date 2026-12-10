@@ -21,6 +21,10 @@ interface Settings {
   claudePath?: string
   /** The `gemini` executable, when it is not on PATH. */
   geminiPath?: string
+  /** The `agy` (Antigravity CLI) executable, when it is not on PATH. */
+  agyPath?: string
+  /** Optional Google Cloud Project ID for Gemini CLI (required for Google Workspace / Gemini Code Assist accounts). */
+  googleCloudProject?: string
   /** Thinking depth for reasoning-capable backends (e.g. "gemini-api"). Default: "high". */
   thinkingLevel?: ThinkingLevel
   canvasTheme?: CanvasTheme
@@ -39,7 +43,7 @@ interface Settings {
 
 const file = () => join(app.getPath("userData"), "river-settings.json")
 
-const BACKENDS: readonly AgentBackend[] = ["api-key", "claude-code", "gemini-api", "gemini-cli"]
+const BACKENDS: readonly AgentBackend[] = ["api-key", "claude-code", "gemini-api", "gemini-cli", "antigravity-cli"]
 
 export interface AgentPrefs {
   /** Undefined until the user picks one; main then picks a default from what is available. */
@@ -49,6 +53,8 @@ export interface AgentPrefs {
   selfCheckModel?: AgentModel
   claudePath?: string
   geminiPath?: string
+  agyPath?: string
+  googleCloudProject?: string
   thinkingLevel: ThinkingLevel
   selfCheck: boolean
 }
@@ -63,6 +69,8 @@ export function getAgentPrefs(): AgentPrefs {
     ...(selfCheckModel ? { selfCheckModel } : {}),
     ...(s.claudePath ? { claudePath: s.claudePath } : {}),
     ...(s.geminiPath ? { geminiPath: s.geminiPath } : {}),
+    ...(s.agyPath ? { agyPath: s.agyPath } : {}),
+    ...(s.googleCloudProject ? { googleCloudProject: s.googleCloudProject } : {}),
     thinkingLevel: storedThinkingLevel(s.thinkingLevel),
     selfCheck: s.selfCheck !== false,
   }
@@ -75,6 +83,8 @@ export function setAgentPrefs(p: {
   selfCheckModel?: AgentModel
   claudePath?: string
   geminiPath?: string
+  agyPath?: string
+  googleCloudProject?: string
   thinkingLevel?: ThinkingLevel
   selfCheck?: boolean
 }): void {
@@ -98,6 +108,16 @@ export function setAgentPrefs(p: {
     const t = p.geminiPath.trim()
     if (t) s.geminiPath = t
     else delete s.geminiPath
+  }
+  if (p.agyPath !== undefined) {
+    const t = p.agyPath.trim()
+    if (t) s.agyPath = t
+    else delete s.agyPath
+  }
+  if (p.googleCloudProject !== undefined) {
+    const t = p.googleCloudProject.trim()
+    if (t) s.googleCloudProject = t
+    else delete s.googleCloudProject
   }
   if (p.thinkingLevel !== undefined) {
     s.thinkingLevel = parseThinkingLevel(p.thinkingLevel)

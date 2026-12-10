@@ -1,4 +1,12 @@
-import { type AgentBackend, type AgentModel, DEFAULT_GEMINI_MODEL, DEFAULT_MODEL, type ThinkingLevel, isValidModel } from "@river/agent"
+import {
+  type AgentBackend,
+  type AgentModel,
+  DEFAULT_ANTIGRAVITY_MODEL,
+  DEFAULT_GEMINI_MODEL,
+  DEFAULT_MODEL,
+  type ThinkingLevel,
+  isValidModel,
+} from "@river/agent"
 
 export const THINKING_LEVELS: readonly ThinkingLevel[] = ["low", "medium", "high", "xhigh"]
 export const DEFAULT_THINKING_LEVEL: ThinkingLevel = "high"
@@ -9,6 +17,7 @@ export function isThinkingLevel(value: unknown): value is ThinkingLevel {
 
 /** Default model for a given backend. */
 export function defaultModelForBackend(backend?: AgentBackend): AgentModel {
+  if (backend === "antigravity-cli") return DEFAULT_ANTIGRAVITY_MODEL
   return backend === "gemini-api" || backend === "gemini-cli" ? DEFAULT_GEMINI_MODEL : DEFAULT_MODEL
 }
 

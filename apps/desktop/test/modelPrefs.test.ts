@@ -1,4 +1,12 @@
-import { CLAUDE_MODELS, DEFAULT_GEMINI_MODEL, DEFAULT_MODEL, GEMINI_MODELS, KNOWN_MODELS } from "@river/agent"
+import {
+  ANTIGRAVITY_MODELS,
+  CLAUDE_MODELS,
+  DEFAULT_ANTIGRAVITY_MODEL,
+  DEFAULT_GEMINI_MODEL,
+  DEFAULT_MODEL,
+  GEMINI_MODELS,
+  KNOWN_MODELS,
+} from "@river/agent"
 import { describe, expect, it } from "vitest"
 import {
   DEFAULT_THINKING_LEVEL,
@@ -20,6 +28,7 @@ describe("model prefs (main)", () => {
     expect(storedModel(undefined)).toBe(DEFAULT_MODEL)
     expect(storedModel(undefined, "gemini-api")).toBe(DEFAULT_GEMINI_MODEL)
     expect(storedModel(undefined, "gemini-cli")).toBe(DEFAULT_GEMINI_MODEL)
+    expect(storedModel(undefined, "antigravity-cli")).toBe(DEFAULT_ANTIGRAVITY_MODEL)
     expect(storedModel("--dangerous")).toBe(DEFAULT_MODEL)
     expect(storedModel("has space")).toBe(DEFAULT_MODEL)
     expect(storedModel(42)).toBe(DEFAULT_MODEL)
@@ -30,6 +39,7 @@ describe("model prefs (main)", () => {
     expect(defaultModelForBackend("api-key")).toBe(DEFAULT_MODEL)
     expect(defaultModelForBackend("gemini-api")).toBe(DEFAULT_GEMINI_MODEL)
     expect(defaultModelForBackend("gemini-cli")).toBe(DEFAULT_GEMINI_MODEL)
+    expect(defaultModelForBackend("antigravity-cli")).toBe(DEFAULT_ANTIGRAVITY_MODEL)
   })
 
   it("leaves the self-check model unset unless a safe id is saved", () => {
@@ -79,10 +89,11 @@ describe("model picker options (renderer)", () => {
     expect(modelOptions(undefined)).toEqual([])
   })
 
-  it("names every known Claude and Gemini model and shows other ids as they are", () => {
-    for (const m of [...CLAUDE_MODELS, ...GEMINI_MODELS]) expect(modelLabel(m)).not.toBe(m)
+  it("names every known Claude, Gemini, and Antigravity model and shows other ids as they are", () => {
+    for (const m of [...CLAUDE_MODELS, ...GEMINI_MODELS, ...ANTIGRAVITY_MODELS]) expect(modelLabel(m)).not.toBe(m)
     expect(modelLabel("claude-haiku-4-5")).toBe("Haiku 4.5")
     expect(modelLabel("gemini-4-neon")).toBe("Gemini 4 Neon")
+    expect(modelLabel("gemini-4-neon-high")).toBe("Gemini 4 Neon (High)")
     expect(modelLabel("gemini-4-argon")).toBe("Gemini 4 Argon")
     expect(modelLabel("gemini-4-hydrogen")).toBe("Gemini 4 Hydrogen")
     expect(modelLabel("gemini-3.8-flash")).toBe("Gemini 3.8 Flash")

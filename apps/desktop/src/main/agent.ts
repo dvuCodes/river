@@ -1,12 +1,14 @@
 import type * as Agent from "@river/agent"
-import type { AgentTurnHandlers, AgentTurnRequest, ClaudeCodeStatus, GeminiCliStatus } from "@river/agent"
+import type { AgentTurnHandlers, AgentTurnRequest, AntigravityCliStatus, ClaudeCodeStatus, GeminiCliStatus } from "@river/agent"
 
 /** The third argument limits a short turn, such as the look at a job's renders. */
 type StartAgentTurn = (req: AgentTurnRequest, handlers: AgentTurnHandlers, limits?: { maxTurns?: number; effort?: "low" | "medium" | "high" }) => Promise<void>
 type GetClaudeCodeStatus = (claudePath?: string) => Promise<ClaudeCodeStatus>
 type OpenClaudeSignIn = (claudePath?: string) => Promise<void>
 type GetGeminiCliStatus = (geminiPath?: string) => Promise<GeminiCliStatus>
-type OpenGeminiSignIn = (geminiPath?: string) => Promise<void>
+type OpenGeminiSignIn = (geminiPath?: string, baseEnv?: Record<string, string | undefined>, googleCloudProject?: string) => Promise<void>
+type GetAntigravityCliStatus = (agyPath?: string) => Promise<AntigravityCliStatus>
+type OpenAntigravitySignIn = (agyPath?: string) => Promise<void>
 
 const JOB_FNS = ["startConceptJob", "readJobScripts", "approveJobScripts", "acceptJob", "dismissJob", "reviseJob", "repliesAfter", "recoverJobs"] as const
 export type JobApi = Pick<typeof Agent, (typeof JOB_FNS)[number]>
@@ -41,6 +43,8 @@ export interface LoadedAgent {
   claudeSignIn?: OpenClaudeSignIn
   geminiStatus?: GetGeminiCliStatus
   geminiSignIn?: OpenGeminiSignIn
+  antigravityStatus?: GetAntigravityCliStatus
+  antigravitySignIn?: OpenAntigravitySignIn
   reason?: string
   jobs?: JobApi
   jobsReason?: string
@@ -69,6 +73,8 @@ export function loadAgent(): Promise<LoadedAgent> {
       const claudeSignIn = fn("openClaudeSignIn") as OpenClaudeSignIn | undefined
       const geminiStatus = fn("getGeminiCliStatus") as GetGeminiCliStatus | undefined
       const geminiSignIn = fn("openGeminiSignIn") as OpenGeminiSignIn | undefined
+      const antigravityStatus = fn("getAntigravityCliStatus") as GetAntigravityCliStatus | undefined
+      const antigravitySignIn = fn("openAntigravitySignIn") as OpenAntigravitySignIn | undefined
       const missingJobFn = JOB_FNS.find((n) => !fn(n))
       const missingWritingFn = WRITING_FNS.find((n) => !fn(n))
       const missingAssetFn = ASSET_FNS.find((n) => !fn(n))
@@ -83,6 +89,8 @@ export function loadAgent(): Promise<LoadedAgent> {
         ...(claudeSignIn ? { claudeSignIn } : {}),
         ...(geminiStatus ? { geminiStatus } : {}),
         ...(geminiSignIn ? { geminiSignIn } : {}),
+        ...(antigravityStatus ? { antigravityStatus } : {}),
+        ...(antigravitySignIn ? { antigravitySignIn } : {}),
       }
     },
     (err: unknown) => {

@@ -9,7 +9,7 @@ import { ImageGenSettingsSection } from "./ImageGenSettingsSection"
 const CLAUDE_SETUP_URL = "https://code.claude.com/docs/en/setup"
 const GEMINI_SETUP_URL = "https://github.com/google-gemini/gemini-cli"
 const CUSTOM = "__custom__"
-const BACKENDS: readonly AgentBackend[] = ["claude-code", "api-key", "gemini-cli", "gemini-api"]
+const BACKENDS: readonly AgentBackend[] = ["claude-code", "api-key", "antigravity-cli", "gemini-cli", "gemini-api"]
 const THINKING_LEVELS: readonly { id: ThinkingLevel; label: string }[] = [
   { id: "low", label: "Low (fastest)" },
   { id: "medium", label: "Medium" },
@@ -24,6 +24,14 @@ function geminiCliLine(s: AgentStatus["geminiCli"]): string {
   if (!s.installed) return s.error ? `Gemini CLI not found (${s.error})` : "Gemini CLI not found"
   if (!s.loggedIn) return "Installed · not signed in"
   return "Ready · Google AI Pro / Ultra OAuth"
+}
+
+function antigravityCliLine(s: AgentStatus["antigravityCli"]): string {
+  if (!s) return "Checking Antigravity CLI…"
+  if (!s.installed) return s.error ? `Antigravity CLI (agy) not found (${s.error})` : "Antigravity CLI (agy) not found"
+  if (!s.loggedIn) return s.error ? `Installed · ${s.error}` : "Installed · not signed in"
+  const count = s.models?.length ?? 0
+  return count > 0 ? `Signed in · ${count} models available` : "Signed in · Antigravity CLI ready"
 }
 
 /** Enter in a text field saves it (by blurring) instead of submitting the dialog's API-key form. */
@@ -46,6 +54,8 @@ export function SettingsDialog(props: {
   const [geminiKey, setGeminiKey] = useState("")
   const [claudePath, setClaudePath] = useState(status?.claudePath ?? "")
   const [geminiPath, setGeminiPath] = useState(status?.geminiPath ?? "")
+  const [agyPath, setAgyPath] = useState(status?.agyPath ?? "")
+  const [googleCloudProject, setGoogleCloudProject] = useState(status?.googleCloudProject ?? "")
   const [err, setErr] = useState<string | null>(null)
   const [note, setNote] = useState<string | null>(null)
   const [checking, setChecking] = useState(false)
@@ -53,9 +63,16 @@ export function SettingsDialog(props: {
   const backend = status?.backend ?? "api-key"
   const cc = status?.claudeCode ?? null
   const gc = status?.geminiCli ?? null
+  const agy = status?.antigravityCli ?? null
   const claudeModels = status?.claudeModels ?? status?.knownModels ?? []
   const geminiModels = status?.geminiModels ?? []
-  const backendModels = isGeminiBackend(backend) ? geminiModels : claudeModels
+  const antigravityModels = status?.antigravityModels ?? []
+  const backendModels =
+    backend === "antigravity-cli"
+      ? antigravityModels
+      : isGeminiBackend(backend)
+        ? geminiModels
+        : claudeModels
   const savedModel = status?.model ?? ""
   const [customModel, setCustomModel] = useState(savedModel && !backendModels.includes(savedModel) ? savedModel : "")
   const [customOpen, setCustomOpen] = useState(Boolean(savedModel) && !backendModels.includes(savedModel))
@@ -111,9 +128,13 @@ export function SettingsDialog(props: {
       return s
     }, "Gemini API key removed.")
   const pickBackend = (b: AgentBackend) => {
-    const switchingToGemini = isGeminiBackend(b) && claudeModels.includes(savedModel)
-    const switchingToClaude = !isGeminiBackend(b) && geminiModels.includes(savedModel)
-    const nextModel = switchingToGemini ? geminiModels[0] : switchingToClaude ? claudeModels[0] : undefined
+    const targetModels =
+      b === "antigravity-cli"
+        ? antigravityModels
+        : isGeminiBackend(b)
+          ? geminiModels
+          : claudeModels
+    const nextModel = targetModels.length > 0 && !targetModels.includes(savedModel) ? targetModels[0] : undefined
     return act(() => window.river.setAgentPrefs({ backend: b, ...(nextModel ? { model: nextModel } : {}) }))
   }
   const refresh = async () => {
@@ -130,6 +151,20 @@ export function SettingsDialog(props: {
     setChecking(true)
     await act(() => window.river.setGeminiPath(geminiPath))
     setChecking(false)
+  }
+  const saveAgyPath = async () => {
+    setChecking(true)
+    await act(() => window.river.setAgyPath(agyPath))
+    setChecking(false)
+  }
+  const saveGoogleCloudProject = () => {
+    const trimmed = googleCloudProject.trim()
+    if (trimmed !== (status?.googleCloudProject ?? "")) {
+      void act(
+        () => window.river.setAgentPrefs({ googleCloudProject: trimmed }),
+        trimmed ? `Google Cloud Project set to ${trimmed}.` : "Google Cloud Project cleared.",
+      )
+    }
   }
   const pickThinkingLevel = (level: ThinkingLevel) => act(() => window.river.setThinkingLevel(level))
   const pickModel = (v: string) => {
@@ -152,6 +187,8 @@ export function SettingsDialog(props: {
     act(() => window.river.openClaudeSignIn(), "A terminal window opened with Claude Code's own sign-in. Finish there, then come back here (or press Refresh).")
   const signInGemini = () =>
     act(() => window.river.openGeminiSignIn(), "A terminal window opened with Gemini CLI's Google sign-in. Finish there, then come back here (or press Refresh).")
+  const signInAntigravity = () =>
+    act(() => window.river.openAntigravitySignIn(), "A terminal window opened with Antigravity CLI's sign-in (`agy login`). Finish there, then come back here (or press Refresh).")
 
   return (
     <dialog ref={ref} className="dialog" onClose={onClose} onCancel={onClose}>
@@ -254,6 +291,48 @@ export function SettingsDialog(props: {
           </>
         )}
 
+        {backend === "antigravity-cli" && (
+          <>
+            <div className="cc-status">
+              <span className={agy?.installed && agy.loggedIn ? "ok-note" : "dialog-note"}>
+                {antigravityCliLine(agy)}
+              </span>
+              <span className="tb-spacer" />
+              {agy?.installed && (
+                <button type="button" className="btn btn-primary" onClick={() => void signInAntigravity()}>
+                  Sign in
+                </button>
+              )}
+              <button type="button" className="btn" disabled={checking} onClick={() => void refresh()}>
+                {checking ? "Checking…" : "Refresh"}
+              </button>
+            </div>
+            {agy && !agy.installed && (
+              <p className="dialog-note">
+                Install the Antigravity CLI (`agy`) so it is on your PATH, or set its executable path below, then press Refresh.
+              </p>
+            )}
+            <label className="field">
+              <span>Antigravity CLI path (optional)</span>
+              <input
+                type="text"
+                spellCheck={false}
+                value={agyPath}
+                onChange={(e) => setAgyPath(e.target.value)}
+                onBlur={() => {
+                  if (agyPath.trim() !== (status?.agyPath ?? "")) void saveAgyPath()
+                }}
+                onKeyDown={blurOnEnter}
+                placeholder="agy on PATH"
+              />
+            </label>
+            <p className="dialog-note">
+              River runs your own installed Antigravity CLI (`agy`) using your Antigravity sign-in, with live model discovery (`agy models`). River
+              never reads or stores credentials.
+            </p>
+          </>
+        )}
+
         {backend === "gemini-cli" && (
           <>
             <div className="cc-status">
@@ -301,6 +380,23 @@ export function SettingsDialog(props: {
                 placeholder="gemini on PATH"
               />
             </label>
+            <label className="field">
+              <span>Google Cloud Project ID (optional)</span>
+              <input
+                type="text"
+                data-setting="google-cloud-project"
+                spellCheck={false}
+                value={googleCloudProject}
+                onChange={(e) => setGoogleCloudProject(e.target.value)}
+                onBlur={saveGoogleCloudProject}
+                onKeyDown={blurOnEnter}
+                placeholder="my-gcp-project-id"
+              />
+            </label>
+            <p className="dialog-note">
+              Required for Google Workspace / Gemini Code Assist accounts (sets GOOGLE_CLOUD_PROJECT and GOOGLE_CLOUD_PROJECT_ID). Leave blank for
+              personal Gmail accounts.
+            </p>
             <p className="dialog-note">
               River runs your own installed Gemini CLI using your Google AI Pro / Ultra sign-in. River never reads or stores OAuth tokens and strips
               API key env vars so turns bill your subscription.
@@ -364,7 +460,13 @@ export function SettingsDialog(props: {
               onChange={(e) => setCustomModel(e.target.value)}
               onBlur={saveCustomModel}
               onKeyDown={blurOnEnter}
-              placeholder={isGeminiBackend(backend) ? "e.g. gemini-4-neon" : "e.g. claude-sonnet-5-5"}
+              placeholder={
+                backend === "antigravity-cli"
+                  ? "e.g. gemini-4-neon-high"
+                  : isGeminiBackend(backend)
+                    ? "e.g. gemini-4-neon"
+                    : "e.g. claude-sonnet-5-5"
+              }
             />
           </label>
         )}
@@ -379,7 +481,13 @@ export function SettingsDialog(props: {
             onChange={(e) => setSelfCheckModel(e.target.value)}
             onBlur={saveSelfCheckModel}
             onKeyDown={blurOnEnter}
-            placeholder={isGeminiBackend(backend) ? "Same as main model, e.g. gemini-3.8-flash" : "Same as main model, e.g. claude-haiku-4-5"}
+            placeholder={
+              backend === "antigravity-cli"
+                ? "Same as main model, e.g. gemini-4-neon-low"
+                : isGeminiBackend(backend)
+                  ? "Same as main model, e.g. gemini-3.8-flash"
+                  : "Same as main model, e.g. claude-haiku-4-5"
+            }
           />
           <datalist id="river-known-models">
             {backendModels.map((m) => (

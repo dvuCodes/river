@@ -361,6 +361,7 @@ const STARTER_CHIPS: readonly { label: string; prompt: string; mode: ChatMode }[
 ]
 
 const QUICK_BACKENDS: readonly { id: AgentBackend; short: string }[] = [
+  { id: "antigravity-cli", short: "Antigravity CLI" },
   { id: "claude-code", short: "Claude Code" },
   { id: "api-key", short: "Anthropic API" },
   { id: "gemini-cli", short: "Gemini CLI" },
@@ -490,6 +491,7 @@ function ToolRow({ item }: { item: ToolItem }) {
 export const BACKEND_LABEL: Record<AgentBackend, string> = {
   "claude-code": "Claude Code (your Claude sign-in)",
   "api-key": "Anthropic API key",
+  "antigravity-cli": "Antigravity CLI (agy · Gemini 4 Neon & Claude)",
   "gemini-cli": "Gemini CLI (Google AI Pro / Ultra)",
   "gemini-api": "Gemini API (GEMINI_API_KEY)",
 }
@@ -582,10 +584,15 @@ export function AgentView(props: {
   const thinkingLevel: ThinkingLevel = status?.thinkingLevel ?? "high"
   const cc = status?.claudeCode
   const gc = status?.geminiCli
+  const agy = status?.antigravityCli
 
   const pickBackend = (nextBackend: AgentBackend) => {
-    const isNextGemini = nextBackend === "gemini-api" || nextBackend === "gemini-cli"
-    const candidates = isNextGemini ? status?.geminiModels : status?.claudeModels
+    const candidates =
+      nextBackend === "antigravity-cli"
+        ? status?.antigravityModels
+        : nextBackend === "gemini-api" || nextBackend === "gemini-cli"
+          ? status?.geminiModels
+          : status?.claudeModels
     const nextModel = candidates && candidates.length > 0 && !candidates.includes(model) ? candidates[0] : undefined
     void window.river
       .setAgentPrefs({ backend: nextBackend, ...(nextModel ? { model: nextModel } : {}) })
@@ -614,9 +621,11 @@ export function AgentView(props: {
           ? "nogeminikey"
           : backend === "gemini-cli" && !(gc?.installed && gc.loggedIn)
             ? "nogeminisignin"
-            : ctx.mode === "implement" && !ctx.planId
-              ? "noplan"
-              : null
+            : backend === "antigravity-cli" && !(agy?.installed && agy.loggedIn)
+              ? "noantigravitysignin"
+              : ctx.mode === "implement" && !ctx.planId
+                ? "noplan"
+                : null
 
   const sendText = (rawText: string, overrideMode?: ChatMode) => {
     const targetMode = overrideMode ?? ctx.mode
@@ -859,6 +868,18 @@ export function AgentView(props: {
               <div className="banner">
                 {!gc?.installed ? "Gemini CLI not found on PATH." : "Gemini CLI is not signed in."} Sign in or switch provider above.{" "}
                 <button className="link-btn" onClick={() => void window.river.openGeminiSignIn()}>
+                  Sign in
+                </button>{" "}
+                ·{" "}
+                <button className="link-btn" onClick={onSettings}>
+                  Settings
+                </button>
+              </div>
+            )}
+            {blocked === "noantigravitysignin" && (
+              <div className="banner">
+                {!agy?.installed ? "Antigravity CLI (agy) not found on PATH." : "Antigravity CLI is not signed in."} Sign in or switch provider above.{" "}
+                <button className="link-btn" onClick={() => void window.river.openAntigravitySignIn()}>
                   Sign in
                 </button>{" "}
                 ·{" "}

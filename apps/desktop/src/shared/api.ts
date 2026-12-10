@@ -8,6 +8,7 @@ import type {
   AgentEvent,
   AgentMode,
   AgentModel,
+  AntigravityCliStatus,
   AssetStudioTurn,
   AudioKind,
   AudioProviderInfo,
@@ -250,18 +251,24 @@ export interface AgentStatus {
   claudeModels?: string[]
   /** Known Gemini models (@river/agent GEMINI_MODELS). */
   geminiModels?: string[]
+  /** Live or fallback Antigravity CLI models (`agy models`). */
+  antigravityModels?: string[]
   /** Thinking depth for reasoning-capable backends (e.g. "gemini-api"). */
   thinkingLevel?: ThinkingLevel
   /** The model for self-check turns (the look at renders, the table read). Absent: the job's own model. */
   selfCheckModel?: AgentModel
   claudePath?: string
   geminiPath?: string
+  agyPath?: string
+  googleCloudProject?: string
   /** After Godot renders a job's scripts, one more short turn looks at the pictures and may rewrite the note and captions. */
   selfCheck: boolean
   /** Only installed / version / loggedIn / authMethod / subscriptionType. Null while unknown. */
   claudeCode: ClaudeCodeStatus | null
   /** Only installed / version / loggedIn / models / error. Null while unknown. */
   geminiCli?: GeminiCliStatus | null
+  /** Only installed / loggedIn / models / error. Null while unknown. */
+  antigravityCli?: AntigravityCliStatus | null
 }
 
 export interface AgentPrefsUpdate {
@@ -273,6 +280,10 @@ export interface AgentPrefsUpdate {
   claudePath?: string
   /** Empty string clears it (use PATH). */
   geminiPath?: string
+  /** Empty string clears it (use PATH). */
+  agyPath?: string
+  /** Empty string clears it. */
+  googleCloudProject?: string
   thinkingLevel?: ThinkingLevel
   selfCheck?: boolean
 }
@@ -766,14 +777,17 @@ export interface RiverApi {
   setAgentPrefs(p: AgentPrefsUpdate): Promise<AgentStatus>
   setThinkingLevel(level: ThinkingLevel): Promise<AgentStatus>
   setGeminiPath(path: string): Promise<AgentStatus>
+  setAgyPath(path: string): Promise<AgentStatus>
   canvasTheme(): Promise<CanvasTheme>
   setCanvasTheme(t: CanvasTheme): Promise<void>
-  /** Re-run `claude auth status` and `gemini --version` (on window focus, or the Refresh button). */
+  /** Re-run `claude auth status`, `gemini --version`, and `agy models` (on window focus, or the Refresh button). */
   refreshAgentStatus(): Promise<AgentStatus>
   /** Open a new terminal window running `claude auth login`. */
   openClaudeSignIn(): Promise<void>
   /** Open a new terminal window running `gemini` for Google AI Pro/Ultra OAuth sign-in. */
   openGeminiSignIn(): Promise<void>
+  /** Open a new terminal window running `agy login` for Antigravity CLI sign-in. */
+  openAntigravitySignIn(): Promise<void>
   // persistent agent chats (.river/chats/)
   chatsList(): Promise<ChatThreadMeta[]>
   chatsLoad(id: string): Promise<ChatThread | null>
