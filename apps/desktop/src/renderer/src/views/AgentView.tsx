@@ -525,7 +525,15 @@ export function AgentView(props: {
                   send()
                 }
               }}
-              placeholder={ctx.mode === "story" ? "Ask for a new branch, a rewrite, a fix for a lint problem…" : ctx.mode === "plan" ? "Anything to add for the planner (optional)…" : "Notes for the implementer (optional)…"}
+              placeholder={
+                ctx.mode === "story"
+                  ? "Ask for a new branch, a rewrite, a fix for a lint problem…"
+                  : ctx.mode === "build"
+                    ? "Ask to build or edit game files, state schema, scenes, assets, or run a check…"
+                    : ctx.mode === "plan"
+                      ? "Anything to add for the planner (optional)…"
+                      : "Notes for the implementer (optional)…"
+              }
               rows={3}
               disabled={Boolean(blocked)}
             />

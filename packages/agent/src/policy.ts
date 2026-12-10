@@ -413,7 +413,8 @@ export async function decideToolCall(ctx: PolicyContext, toolName: string, input
     if (!file) return deny(`${tool} needs a file`)
     const rel = normalizeRel(file)
     if (!rel) return deny(`path "${file}" must be relative to the project root, without '..'`)
-    if (rel === ".git" || rel.startsWith(".git/")) return deny(`river: edit of ${JSON.stringify(rel)} denied: .git is protected`)
+    const relLower = rel.toLowerCase()
+    if (relLower === ".git" || relLower.startsWith(".git/")) return deny(`river: edit of ${JSON.stringify(rel)} denied: .git is protected`)
     const syntheticPlan: ChangePlan = {
       id: "build",
       title: "build",

@@ -775,7 +775,6 @@ async function cmdGodotInspect(dir: string, json: boolean, out: Out): Promise<nu
 
 async function cmdGodotCheck(dir: string, o: { includeAddons: boolean; json: boolean }, out: Out): Promise<number> {
   const { godotDir, bin } = await resolveGodotDirAndBin(dir)
-  await ensureGodotClassCache(godotDir)
   const result = await checkGodotProject(godotDir, {
     ...(bin ? { bin } : {}),
     includeAddons: o.includeAddons,

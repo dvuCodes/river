@@ -654,6 +654,8 @@ const stateVarDeclSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("int"), min: z.number().int().optional(), max: z.number().int().optional(), initial: z.number().int().optional(), engine: stateVarEngine }),
   z.object({ type: z.literal("bool"), initial: z.boolean().optional(), engine: stateVarEngine }),
   z.object({ type: z.literal("enum"), values: z.array(z.string().min(1)).min(1), initial: z.string().optional(), engine: stateVarEngine }),
+  z.object({ type: z.literal("string"), initial: z.string().optional(), engine: stateVarEngine }),
+  z.object({ type: z.literal("set"), initial: z.array(z.string().min(1)).optional(), engine: stateVarEngine }),
 ])
 
 type StateVarDeclInput = z.infer<typeof stateVarDeclSchema>
@@ -685,7 +687,8 @@ function isIsolatedWorktree(root: string): boolean {
 function assertAuthoringPath(project: Project, rawFile: string, allowOutsideEditable = false): { rel: string; full: string } {
   const rel = normalizeRel(rawFile)
   if (!rel) throw new Error(`path "${rawFile}" must be relative to the project root, without '..'`)
-  if (rel === ".git" || rel.startsWith(".git/")) {
+  const relLower = rel.toLowerCase()
+  if (relLower === ".git" || relLower.startsWith(".git/")) {
     throw new Error(`river: edit of ${JSON.stringify(rel)} denied: .git is protected`)
   }
   const full = safePath(project, rel)
