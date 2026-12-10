@@ -120,7 +120,7 @@ describe("writing jobs", { timeout: 120_000 }, () => {
   it("answers a mark with A/B/C takes: linted, committed on the job branch and laid out on the board", async () => {
     const turns: AgentTurnRequest[] = []
     const events: string[] = []
-    const job = await start({ runTurn: fakeTurn(TAKES, turns), onEvent: (e) => events.push(e.type) })
+    const job = await start({ runTurn: fakeTurn(TAKES, turns), onEvent: (e) => events.push(e.type), maxRepairRounds: 0 })
 
     expect(job).toMatchObject({ kind: "writing", role: "story-writer", status: "answered", conceptId: job.id, storyFile: STORY, passageIds: ["pond"], summary: NOTE, sessionId: "s-1", projectSub: "game" })
     expect(job.takes).toEqual([
@@ -215,7 +215,7 @@ describe("writing jobs", { timeout: 120_000 }, () => {
   it("runs the table read on each take's transcript and lets it rewrite the note and captions", async () => {
     const turns: AgentTurnRequest[] = []
     const reread = JSON.stringify({ note: "A: tense, reads well. B: Mara's line lands. C: breaks the walk. Pick B.", captions: { a: "Leash first", c: "Broken on purpose" } })
-    const job = await start({ runTurn: fakeTurn(TAKES, turns, { tableRead: `Here it is: ${reread}`, session: "s-w" }), selfCheck: SETTINGS, env: {} })
+    const job = await start({ runTurn: fakeTurn(TAKES, turns, { tableRead: `Here it is: ${reread}`, session: "s-w" }), selfCheck: SETTINGS, maxRepairRounds: 0, env: {} })
 
     expect(turns).toHaveLength(2)
     const read = turns[1]!
@@ -240,12 +240,12 @@ describe("writing jobs", { timeout: 120_000 }, () => {
   it("runs the table read on selfCheckModel when given, and on the job's model otherwise", async () => {
     const reread = JSON.stringify({ note: "Pick B.", captions: {} })
     const same: AgentTurnRequest[] = []
-    const first = await start({ runTurn: fakeTurn(TAKES, same, { tableRead: reread }), selfCheck: SETTINGS, env: {} })
+    const first = await start({ runTurn: fakeTurn(TAKES, same, { tableRead: reread }), selfCheck: SETTINGS, maxRepairRounds: 0, env: {} })
     expect(same.map((t) => t.model)).toEqual(["claude-sonnet-5-5", "claude-sonnet-5-5"])
     // Without explicit selfCheck settings, the default look uses the job's backend and the override model.
     const cheap: AgentTurnRequest[] = []
     await dismissWritingJob(game, first.id)
-    await start({ runTurn: fakeTurn(TAKES, cheap, { tableRead: reread }), selfCheckModel: "claude-haiku-4-5", env: {} })
+    await start({ runTurn: fakeTurn(TAKES, cheap, { tableRead: reread }), selfCheckModel: "claude-haiku-4-5", maxRepairRounds: 0, env: {} })
     expect(cheap.map((t) => t.model)).toEqual(["claude-sonnet-5-5", "claude-haiku-4-5"])
     expect(cheap[1]!.backend).toBe("claude-code")
   })
@@ -258,14 +258,14 @@ describe("writing jobs", { timeout: 120_000 }, () => {
 
   it("keeps the note as written when the table read says nothing usable, or is switched off", async () => {
     const turns: AgentTurnRequest[] = []
-    const job = await start({ runTurn: fakeTurn(TAKES, turns, { tableRead: "not json" }), selfCheck: SETTINGS, env: {} })
+    const job = await start({ runTurn: fakeTurn(TAKES, turns, { tableRead: "not json" }), selfCheck: SETTINGS, maxRepairRounds: 0, env: {} })
     expect(turns).toHaveLength(2)
     expect(job.summary).toBe(NOTE)
     expect(job.takes![0]!.caption).toBe("The leash goes tight")
     await dismissJob(game, job.id)
 
     const off: AgentTurnRequest[] = []
-    await start({ runTurn: fakeTurn(TAKES, off), env: { RIVER_SELF_CHECK: "off" } })
+    await start({ runTurn: fakeTurn(TAKES, off), maxRepairRounds: 0, env: { RIVER_SELF_CHECK: "off" } })
     expect(off).toHaveLength(1)
   })
 

@@ -142,6 +142,11 @@ export interface WritingJobDeps {
   selfCheckModel?: AgentModel
   /** Aborting stops the table read only (the job is still answered, with the note as the agent wrote it). */
   signal?: AbortSignal
+  /**
+   * Bounded follow-up repair rounds when any take has core lint errors (errors, not warnings).
+   * Default 1 (clamped 0..2). Clean takes run zero repair rounds.
+   */
+  maxRepairRounds?: number
 }
 
 /** Take variants, in order. */
@@ -520,6 +525,49 @@ function selfCheckSettings(job: Job, deps: WritingJobDeps): JobAgentSettings | u
 }
 
 export const TABLE_READ_ASK = "Table read."
+export const WRITING_REPAIR_ASK = "Lint repair."
+
+function clampRepairRounds(value: number | undefined, fallback: number): number {
+  if (value === undefined || !Number.isFinite(value)) return fallback
+  return Math.max(0, Math.min(2, Math.trunc(value)))
+}
+
+async function collectReviewedTakes(
+  dir: string,
+  worktree: Project,
+  job: Job,
+): Promise<{ reviewed: { view: WritingTakeView; bytes: Buffer }[]; problems: string[] }> {
+  const written = await writtenTakes(dir, job)
+  const problems = [...written.problems]
+  const reviewed: { view: WritingTakeView; bytes: Buffer }[] = []
+  for (const { data, bytes } of written.takes) {
+    try {
+      await checkStoryFile(worktree, job, data.storyFile)
+      reviewed.push({ view: await reviewTake(worktree, data), bytes })
+    } catch (err) {
+      problems.push(`take ${takeLetter(data.variant)}: ${errMsg(err)}`)
+    }
+  }
+  return { reviewed, problems }
+}
+
+function writingRepairPrompt(job: Job, broken: readonly WritingTakeView[]): string {
+  const lines = [
+    `${WRITING_REPAIR_ASK} One or more of your takes have blocking lint errors that must be fixed before the table read:`,
+    "",
+  ]
+  for (const view of broken) {
+    lines.push(`- Take ${takeLetter(view.variant)} (${view.storyFile}):`)
+    for (const d of view.diagnostics.filter((diag) => diag.severity === "error")) {
+      lines.push(`  * [${d.code}] ${d.message}`)
+    }
+  }
+  lines.push(
+    "",
+    `Use writing_write (writing id ${job.conceptId}) to fix the affected take(s) so every take has 0 lint errors, then reply with your closing note.`,
+  )
+  return lines.join("\n")
+}
 
 /**
  * The table read: one short turn reads each take's player-facing transcripts and may rewrite the note and captions.
@@ -591,24 +639,39 @@ async function runWritingTurn(project: Project, settings: JobAgentSettings, job:
     }
     sessionId = result.sessionId
     if (signal.aborted) return await dismiss(root, await loadJob(root, job.id))
-    const kept = sessionId ? { sessionId } : {}
 
     // The base story, schema and manifest come from the worktree: the snapshot the takes were written against.
     const worktree: Project = { root: dir, manifest: project.manifest }
-    const written = await writtenTakes(dir, job)
-    const problems = [...written.problems]
-    const reviewed: { view: WritingTakeView; bytes: Buffer }[] = []
-    for (const { data, bytes } of written.takes) {
-      try {
-        await checkStoryFile(worktree, job, data.storyFile)
-        reviewed.push({ view: await reviewTake(worktree, data), bytes })
-      } catch (err) {
-        problems.push(`take ${takeLetter(data.variant)}: ${errMsg(err)}`)
+    let { reviewed, problems } = await collectReviewedTakes(dir, worktree, job)
+
+    const repairLimit = clampRepairRounds(deps.maxRepairRounds, 1)
+    for (let round = 0; round < repairLimit && !signal.aborted; round++) {
+      const broken = reviewed.filter((r) => r.view.lintErrors > 0).map((r) => r.view)
+      if (broken.length === 0) break
+      const repairAsk = writingRepairPrompt(job, broken)
+      const freshRepair = { ...fresh, prompt: `${ask.prompt}\n\n${repairAsk}` }
+      let repaired = await writerTurn(
+        dir,
+        job,
+        settings,
+        sessionId ? { ...fresh, prompt: repairAsk, resume: sessionId } : freshRepair,
+        signal,
+        deps,
+        runTurn,
+      )
+      if (sessionId && !signal.aborted && repaired.errors.some((e) => NO_SESSION.test(e))) {
+        repaired = await writerTurn(dir, job, settings, freshRepair, signal, deps, runTurn)
       }
+      if (repaired.sessionId) sessionId = repaired.sessionId
+      if (repaired.texts.length > 0) result = { ...result, texts: repaired.texts }
+      if (signal.aborted) return await dismiss(root, await loadJob(root, job.id))
+      ;({ reviewed, problems } = await collectReviewedTakes(dir, worktree, job))
     }
+
+    const finalKept = sessionId ? { sessionId } : {}
     if (reviewed.length === 0) {
       const why = problems.length > 0 ? problems : result.errors.length > 0 ? result.errors : [`The writer did not write any take (${writingFolder(job.conceptId)}/take_a.json ...).`]
-      return await fail(root, job, why.join("\n"), kept)
+      return await fail(root, job, why.join("\n"), finalKept)
     }
     // Every take of one job changes one story file, so accepting any of them means the same thing.
     const storyFile = job.storyFile ?? reviewed[0]!.view.storyFile
@@ -630,7 +693,7 @@ async function runWritingTurn(project: Project, settings: JobAgentSettings, job:
     summary = clip(summary, SUMMARY_MAX)
 
     const look = deps.signal ? AbortSignal.any([signal, deps.signal]) : signal
-    const checked = await tableRead(project, { ...job, ...kept, storyFile }, selfCheckSettings(job, deps), takes, views, summary, deps, look).catch((err: unknown) => {
+    const checked = await tableRead(project, { ...job, ...finalKept, storyFile }, selfCheckSettings(job, deps), takes, views, summary, deps, look).catch((err: unknown) => {
       console.warn(`river: job ${job.id}: the table read failed, so the note stays as written: ${errMsg(err)}`)
       return undefined
     })
@@ -640,7 +703,7 @@ async function runWritingTurn(project: Project, settings: JobAgentSettings, job:
       summary = checked.summary
     }
     await layoutAnswer(root, job, takes, new Map([...views].map(([v, view]) => [v, view.preview])), summary)
-    return await transition(root, job, "answered", { headSha, summary, takes, storyFile, ...kept }, summary)
+    return await transition(root, job, "answered", { headSha, summary, takes, storyFile, ...finalKept }, summary)
   } catch (err) {
     const ended = await fail(root, job, errMsg(err), sessionId ? { sessionId } : {})
     return ended.status === "dismissed" ? await dismiss(root, ended) : ended
