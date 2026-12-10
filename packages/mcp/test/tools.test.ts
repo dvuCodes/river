@@ -21,6 +21,7 @@ export const EXPECTED_TOOLS = [
   "story_outline", "story_read_passage", "story_search", "story_pacing", "story_sample_transcripts", "story_simulate", "voice_read",
   "story_rename_passage", "story_delete_passage", "story_batch_edit", "voice_note", "writing_request", "asset_request",
   "asset_studio_generate", "asset_studio_edit_svg", "asset_studio_save",
+  "file_create", "file_edit", "file_delete", "state_schema_edit", "manifest_edit", "story_create", "brief_edit",
 ]
 
 let dir: string
@@ -39,12 +40,12 @@ beforeEach(async () => {
 })
 
 describe("tool list", () => {
-  it("has the 50 contract names, with the write tools marked mutating", () => {
+  it("has the 57 contract names, with the write tools marked mutating", () => {
     expect([...tools.map((t) => t.name)].sort()).toEqual([...EXPECTED_TOOLS].sort())
-    expect(tools).toHaveLength(50)
+    expect(tools).toHaveLength(57)
     expect([...RIVER_TOOL_NAMES].sort()).toEqual([...EXPECTED_TOOLS, "concept_write", "writing_write"].sort())
     expect(tools.filter((t) => t.mutating).map((t) => t.name).sort()).toEqual(
-      ["story_write_passage", "story_add_passage", "review_reply", "plan_save", "implement_edit", "plan_mark_implemented", "frames_capture", "game_export", "mark_claim", "mark_reply", "board_add_note", "board_add_card", "board_connect", "board_place_row", "board_update_note", "board_remove_card", "concept_request", "story_rename_passage", "story_delete_passage", "story_batch_edit", "voice_note", "writing_request", "asset_request", "asset_studio_generate", "asset_studio_edit_svg", "asset_studio_save"].sort(),
+      ["story_write_passage", "story_add_passage", "review_reply", "plan_save", "implement_edit", "plan_mark_implemented", "frames_capture", "game_export", "mark_claim", "mark_reply", "board_add_note", "board_add_card", "board_connect", "board_place_row", "board_update_note", "board_remove_card", "concept_request", "story_rename_passage", "story_delete_passage", "story_batch_edit", "voice_note", "writing_request", "asset_request", "asset_studio_generate", "asset_studio_edit_svg", "asset_studio_save", "file_create", "file_edit", "file_delete", "state_schema_edit", "manifest_edit", "story_create", "brief_edit"].sort(),
     )
   })
 

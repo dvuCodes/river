@@ -5,9 +5,9 @@
  * Every path argument is relative to the project root and goes through core `safePath`.
  * Handlers throw on bad input; the MCP server turns a throw into an `isError` tool result.
  */
-import { createHash, randomBytes } from "node:crypto"
+import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { existsSync, realpathSync } from "node:fs"
-import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { conceptScriptProblem, createGodotAdapter, lintConceptScript } from "@river/adapter-godot"
@@ -18,6 +18,9 @@ import {
   assertConceptFile,
   assertConceptId,
   BOARD_GAP,
+  BRIEF_FILE,
+  briefLockFile,
+  briefPath,
   besideRect,
   cardHeight,
   cardImageFile,
@@ -102,6 +105,7 @@ import {
   listStories,
   listThreads,
   loadPlan,
+  loadProject,
   loadSchema,
   loadStory,
   loadStoryWorkspace,
@@ -122,10 +126,11 @@ import {
   updatePassageText,
   VOICE_FILE,
   voiceSection,
+  withLock,
   writeAtomic,
   writeTwee3,
 } from "@river/core"
-import type { Board, Card, ChangePlan, Choice, Cond, Diagnostic, EngineAdapter, Job, Mark, Passage, Project, StateSchema, Story, StoryIndex, SvgDocumentInfo } from "@river/core"
+import type { Board, Card, ChangePlan, Choice, Cond, Diagnostic, EngineAdapter, Job, Mark, Passage, Project, RiverManifest, StateSchema, Story, StoryIndex, SvgDocumentInfo } from "@river/core"
 import { z } from "zod"
 import { unifiedDiff } from "./diff"
 import { launchAssetJob, launchConceptJob, launchWritingJob, runAssetStudioCli, type AssetJobLauncher, type AssetStudioRunner, type JobLauncher } from "./jobs"
@@ -186,6 +191,13 @@ export const WRITE_TOOL_NAMES = [
   "asset_studio_generate",
   "asset_studio_edit_svg",
   "asset_studio_save",
+  "file_create",
+  "file_edit",
+  "file_delete",
+  "state_schema_edit",
+  "manifest_edit",
+  "story_create",
+  "brief_edit",
 ] as const
 
 export type RiverToolName = (typeof READ_TOOL_NAMES)[number] | (typeof WRITE_TOOL_NAMES)[number]
@@ -232,6 +244,8 @@ export interface RiverToolsOptions {
   assetJobLauncher?: AssetJobLauncher
   /** How asset_studio_* tools invoke `river asset-studio <subcommand> --json`. Default: River's CLI. */
   assetStudioRunner?: AssetStudioRunner
+  /** Allow file_create/file_edit/file_delete outside manifest.editable globs (e.g. inside an isolated worktree). Default false. */
+  allowOutsideEditable?: boolean
 }
 
 /**
@@ -571,6 +585,151 @@ function define<S extends Record<string, z.ZodType>>(def: {
 const relPath = z.string().min(1).describe("Path relative to the project root, with forward slashes")
 const storyFile = z.string().min(1).describe("Story file relative to the project root, e.g. stories/park_walk.twee")
 const scalar = z.union([z.number(), z.string(), z.boolean()])
+
+const stateVarEngine = z.boolean().optional()
+const stateVarDeclSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("number"), min: z.number().optional(), max: z.number().optional(), initial: z.number().optional(), engine: stateVarEngine }),
+  z.object({ type: z.literal("int"), min: z.number().int().optional(), max: z.number().int().optional(), initial: z.number().int().optional(), engine: stateVarEngine }),
+  z.object({ type: z.literal("bool"), initial: z.boolean().optional(), engine: stateVarEngine }),
+  z.object({ type: z.literal("enum"), values: z.array(z.string().min(1)).min(1), initial: z.string().optional(), engine: stateVarEngine }),
+])
+
+type StateVarDeclInput = z.infer<typeof stateVarDeclSchema>
+
+function assertValidVarDecl(variable: string, decl: StateVarDeclInput): void {
+  if (decl.type === "number" || decl.type === "int") {
+    if (decl.min !== undefined && decl.max !== undefined && decl.min > decl.max) {
+      throw new Error(`variable "${variable}": min (${decl.min}) cannot exceed max (${decl.max})`)
+    }
+    if (decl.initial !== undefined && decl.min !== undefined && decl.initial < decl.min) {
+      throw new Error(`variable "${variable}": initial (${decl.initial}) is below min (${decl.min})`)
+    }
+    if (decl.initial !== undefined && decl.max !== undefined && decl.initial > decl.max) {
+      throw new Error(`variable "${variable}": initial (${decl.initial}) is above max (${decl.max})`)
+    }
+  } else if (decl.type === "enum") {
+    if (decl.initial !== undefined && !decl.values.includes(decl.initial)) {
+      throw new Error(`variable "${variable}": initial ${JSON.stringify(decl.initial)} is not in enum values [${decl.values.join(", ")}]`)
+    }
+  }
+}
+
+function isIsolatedWorktree(root: string): boolean {
+  const norm = root.replace(/\\/g, "/").toLowerCase()
+  return norm.includes("/.river/worktrees/")
+}
+
+/** Validate a relative path for file_create/file_edit/file_delete and enforce manifest.editable unless explicitly allowed. */
+function assertAuthoringPath(project: Project, rawFile: string, allowOutsideEditable = false): { rel: string; full: string } {
+  const rel = normalizeRel(rawFile)
+  if (!rel) throw new Error(`path "${rawFile}" must be relative to the project root, without '..'`)
+  if (rel === ".git" || rel.startsWith(".git/")) {
+    throw new Error(`river: edit of ${JSON.stringify(rel)} denied: .git is protected`)
+  }
+  const full = safePath(project, rel)
+  if (!allowOutsideEditable && !isIsolatedWorktree(project.root)) {
+    const syntheticPlan: ChangePlan = {
+      id: "build",
+      title: "build",
+      rationale: "build",
+      status: "approved",
+      createdAt: "",
+      recapture: [],
+      steps: [{ file: rel, change: "authoring edit" }],
+    }
+    assertEditAllowed(project, syntheticPlan, rel)
+  }
+  return { rel, full }
+}
+
+/** Validate a full state schema JSON string with @river/core's loadSchema before writing to the project. */
+async function validateStateSchemaWithCore(manifest: RiverManifest, jsonText: string): Promise<StateSchema> {
+  const dir = await mkdtemp(path.join(tmpdir(), "river-state-check-"))
+  try {
+    const tmpFile = path.join(dir, "state.json")
+    await writeFile(tmpFile, jsonText, "utf8")
+    return await loadSchema({ root: dir, manifest: { ...manifest, state: "state.json" } })
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => {})
+  }
+}
+
+/** Validate a full river.json string with @river/core's loadProject before writing to the project. */
+async function validateManifestWithCore(jsonText: string): Promise<RiverManifest> {
+  const dir = await mkdtemp(path.join(tmpdir(), "river-manifest-check-"))
+  try {
+    await writeFile(path.join(dir, "river.json"), jsonText, "utf8")
+    return (await loadProject(dir)).manifest
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => {})
+  }
+}
+
+/** Normalize a section heading for .river/brief.md ("Visual Direction" -> "## Visual Direction"). */
+export function normalizeBriefHeading(section: string): string {
+  const trimmed = section.trim()
+  return /^#{1,6}\s+/.test(trimmed) ? trimmed : `## ${trimmed}`
+}
+
+/** Pure text transform for brief_edit: update or append a section in .river/brief.md (LF normalized). */
+export function updateBriefText(
+  current: string,
+  opts: { section?: string; content: string; mode?: "replace" | "append" },
+): string {
+  const norm = current.replace(/\r\n?/g, "\n")
+  const body = opts.content.replace(/\r\n?/g, "\n").trim()
+  if (!opts.section) {
+    const base = norm.replace(/\n+$/, "")
+    return base ? `${base}\n\n${body}\n` : `${body}\n`
+  }
+  const heading = normalizeBriefHeading(opts.section)
+  const headingMatch = /^(#{1,6})\s+(.+)$/.exec(heading)!
+  const level = headingMatch[1]!.length
+  const titleLower = headingMatch[2]!.trim().toLowerCase()
+  const lines = norm ? norm.replace(/\n+$/, "").split("\n") : []
+
+  const start = lines.findIndex((ln) => {
+    const m = /^(#{1,6})\s+(.+)$/.exec(ln.trim())
+    return m !== null && m[1]!.length === level && m[2]!.trim().toLowerCase() === titleLower
+  })
+
+  if (start === -1) {
+    const base = norm.replace(/\n+$/, "")
+    return base ? `${base}\n\n${heading}\n\n${body}\n` : `${heading}\n\n${body}\n`
+  }
+
+  let end = lines.findIndex((ln, i) => {
+    if (i <= start) return false
+    const m = /^(#{1,6})\s+/.exec(ln.trim())
+    return m !== null && m[1]!.length <= level
+  })
+  if (end === -1) end = lines.length
+
+  const bodyLines = body.split("\n")
+  const mode = opts.mode ?? "replace"
+  if (mode === "append") {
+    let insertAt = end
+    while (insertAt > start + 1 && lines[insertAt - 1]!.trim() === "") insertAt--
+    const hasExisting = insertAt > start + 1
+    const nextLines = [
+      ...lines.slice(0, insertAt),
+      ...(hasExisting ? [""] : [""]),
+      ...bodyLines,
+      ...(end < lines.length ? [""] : []),
+      ...lines.slice(end),
+    ]
+    return `${nextLines.join("\n").replace(/\n+$/, "")}\n`
+  }
+
+  const nextLines = [
+    ...lines.slice(0, start + 1),
+    "",
+    ...bodyLines,
+    ...(end < lines.length ? [""] : []),
+    ...lines.slice(end),
+  ]
+  return `${nextLines.join("\n").replace(/\n+$/, "")}\n`
+}
 
 export function createRiverTools(project: Project, opts: RiverToolsOptions = {}): RiverTool[] {
   const defaultAuthor = opts.author ?? "agent"
@@ -1701,6 +1860,306 @@ export function createRiverTools(project: Project, opts: RiverToolsOptions = {})
           lines.push(`Blocked by lint errors (${errors.length}):`, ...errors.map((e) => e.message))
         }
         return { text: lines.join("\n"), data: { exported, errors } }
+      },
+    }),
+
+    define({
+      name: "file_create",
+      description:
+        "Create a new text file inside the project root. Fails if the file already exists. Enforces manifest.editable globs unless configured for an isolated worktree.",
+      inputSchema: {
+        file: relPath,
+        content: z.string().max(1_000_000).describe("Full text contents of the new file"),
+      },
+      mutating: true,
+      async run({ file, content }) {
+        const { rel, full } = assertAuthoringPath(project, file, opts.allowOutsideEditable)
+        if (existsSync(full)) throw new Error(`file "${rel}" already exists; use file_edit to modify it`)
+        await writeAtomic(full, content)
+        const diff = unifiedDiff("", content, rel)
+        return { text: `Created ${rel}.\n\n${diff || "(empty file)"}`, data: { file: rel, diff } }
+      },
+    }),
+
+    define({
+      name: "file_edit",
+      description:
+        "Edit an existing file inside manifest.editable globs by replacing oldText (must occur exactly once) with newText. Works in build mode without a ChangePlan; implement_edit stays plan-scoped.",
+      inputSchema: {
+        file: relPath,
+        oldText: z.string().min(1).describe("Exact text to replace; must occur exactly once in the file"),
+        newText: z.string(),
+      },
+      mutating: true,
+      async run({ file, oldText, newText }) {
+        const { rel, full } = assertAuthoringPath(project, file, opts.allowOutsideEditable)
+        let before: string
+        try {
+          before = await readFile(full, "utf8")
+        } catch (e) {
+          throw new Error(`cannot read ${rel}: ${(e as Error).message}`)
+        }
+        let find = oldText
+        let put = newText
+        if (before.includes("\r\n") && !oldText.includes("\r\n")) {
+          find = oldText.replace(/\n/g, "\r\n")
+          put = newText.replace(/\r?\n/g, "\r\n")
+        }
+        const at: number[] = []
+        for (let i = before.indexOf(find); i !== -1; i = before.indexOf(find, i + find.length)) at.push(i)
+        if (at.length === 0) throw new Error(`oldText was not found in ${rel}`)
+        if (at.length > 1) throw new Error(`oldText occurs ${at.length} times in ${rel}; include more surrounding text so it matches once`)
+        const after = before.slice(0, at[0]) + put + before.slice(at[0]! + find.length)
+        await writeAtomic(full, after)
+        const diff = unifiedDiff(before, after, rel)
+        return { text: `Edited ${rel}.\n\n${diff || "(no change to the file)"}`, data: { file: rel, diff } }
+      },
+    }),
+
+    define({
+      name: "file_delete",
+      description: "Delete an existing file inside manifest.editable globs.",
+      inputSchema: {
+        file: relPath,
+      },
+      mutating: true,
+      async run({ file }) {
+        const { rel, full } = assertAuthoringPath(project, file, opts.allowOutsideEditable)
+        let info
+        try {
+          info = await stat(full)
+        } catch (e) {
+          throw new Error(`cannot delete ${rel}: ${(e as Error).message}`)
+        }
+        if (info.isDirectory()) throw new Error(`cannot delete "${rel}": it is a directory`)
+        const before = info.size <= 1_000_000 ? await readFile(full, "utf8").catch(() => "") : ""
+        await rm(full)
+        const diff = before ? unifiedDiff(before, "", rel) : ""
+        return { text: `Deleted ${rel}.${diff ? `\n\n${diff}` : ""}`, data: { file: rel, diff } }
+      },
+    }),
+
+    define({
+      name: "state_schema_edit",
+      description:
+        "Add, update, or remove a state variable in the project's state schema (manifest.state, typically stories/state.json). Validates the full updated schema with @river/core before writing atomically.",
+      inputSchema: {
+        variable: z
+          .string()
+          .regex(/^[A-Za-z_][A-Za-z0-9_]*$/, "a valid identifier (letters, digits, underscores, starting with a letter or _)")
+          .describe("State variable name"),
+        decl: stateVarDeclSchema.optional().describe("Variable declaration (required unless remove is true)"),
+        remove: z.boolean().optional().describe("Set true to remove the variable from the state schema"),
+      },
+      mutating: true,
+      async run({ variable, decl, remove }) {
+        const stateRel = normalizeRel(project.manifest.state) ?? project.manifest.state
+        const stateFull = safePath(project, stateRel)
+        const before = await readFile(stateFull, "utf8")
+        const current = await loadSchema(project)
+        const next: Record<string, unknown> = { ...current }
+        if (remove) {
+          if (!(variable in current)) throw new Error(`variable "${variable}" does not exist in ${stateRel}`)
+          delete next[variable]
+        } else {
+          if (!decl) throw new Error("state_schema_edit requires decl unless remove is true")
+          assertValidVarDecl(variable, decl)
+          next[variable] = decl
+        }
+        const after = `${JSON.stringify(next, null, 2)}\n`
+        const validated = await validateStateSchemaWithCore(project.manifest, after)
+        initialState(validated)
+        await writeAtomic(stateFull, after)
+        const diff = unifiedDiff(before, after, stateRel)
+        const verb = remove ? `Removed "${variable}" from` : variable in current ? `Updated "${variable}" in` : `Added "${variable}" to`
+        return {
+          text: `${verb} ${stateRel}.\n\n${diff || "(no change to the file)"}`,
+          data: { file: stateRel, variable, removed: Boolean(remove), schema: validated, diff },
+        }
+      },
+    }),
+
+    define({
+      name: "manifest_edit",
+      description:
+        "Safely update shots, editable globs, copyBudgets, or imageGen settings in river.json. Validates the full manifest with @river/core before writing atomically.",
+      inputSchema: {
+        shots: z
+          .array(
+            z.object({
+              id: z.string().min(1),
+              scene: z.string(),
+              setup: z.string().optional(),
+              count: z.number().int().min(1),
+              ticks: z.number().int().min(0).optional(),
+              note: z.string().optional(),
+              timeoutS: z.number().positive().optional(),
+            }),
+          )
+          .optional()
+          .describe("Updated shots array"),
+        editable: z.array(z.string().min(1)).optional().describe("Updated editable globs"),
+        copyBudgets: z
+          .record(
+            z.string(),
+            z.object({
+              titleChars: z.number().int().positive().optional(),
+              bodyChars: z.number().int().positive().optional(),
+              bodyLines: z.number().int().positive().optional(),
+              choiceLabelChars: z.number().int().positive().optional(),
+              hintChars: z.number().int().positive().optional(),
+            }),
+          )
+          .optional()
+          .describe("Updated copyBudgets map"),
+        imageGen: z.record(z.string(), z.unknown()).optional().describe("Updated imageGen configuration object"),
+      },
+      mutating: true,
+      async run({ shots, editable, copyBudgets, imageGen }) {
+        const updatedKeys: string[] = []
+        if (shots !== undefined) updatedKeys.push("shots")
+        if (editable !== undefined) updatedKeys.push("editable")
+        if (copyBudgets !== undefined) updatedKeys.push("copyBudgets")
+        if (imageGen !== undefined) updatedKeys.push("imageGen")
+        if (updatedKeys.length === 0) {
+          throw new Error("manifest_edit requires at least one of: shots, editable, copyBudgets, imageGen")
+        }
+        if (shots !== undefined) {
+          const seen = new Set<string>()
+          for (const s of shots) {
+            if (seen.has(s.id)) throw new Error(`duplicate shot id "${s.id}"`)
+            seen.add(s.id)
+          }
+        }
+        const manifestFull = safePath(project, "river.json")
+        const before = await readFile(manifestFull, "utf8")
+        const parsed = JSON.parse(before.replace(/^\uFEFF/, "")) as Record<string, unknown>
+        const next: Record<string, unknown> = { ...parsed }
+        if (shots !== undefined) next.shots = shots
+        if (editable !== undefined) next.editable = editable
+        if (copyBudgets !== undefined) next.copyBudgets = copyBudgets
+        if (imageGen !== undefined) next.imageGen = imageGen
+        const after = `${JSON.stringify(next, null, 2)}\n`
+        const validated = await validateManifestWithCore(after)
+        await writeAtomic(manifestFull, after)
+        project.manifest.shots = validated.shots
+        project.manifest.editable = validated.editable
+        if (validated.copyBudgets !== undefined) project.manifest.copyBudgets = validated.copyBudgets
+        else delete project.manifest.copyBudgets
+        if (validated.imageGen !== undefined) project.manifest.imageGen = validated.imageGen
+        else delete project.manifest.imageGen
+        const diff = unifiedDiff(before, after, "river.json")
+        return {
+          text: `Updated river.json (${updatedKeys.join(", ")}).\n\n${diff || "(no change to the file)"}`,
+          data: { file: "river.json", updated: updatedKeys, manifest: validated, diff },
+        }
+      },
+    }),
+
+    define({
+      name: "story_create",
+      description:
+        "Create a new Twee 3 story file under manifest.stories with StoryTitle, StoryData, and a valid starter passage. Fails if the file already exists.",
+      inputSchema: {
+        file: storyFile,
+        title: passageName.describe("StoryTitle"),
+        startPassage: passageName.optional().describe('Starter passage name. Default "Start"'),
+        rawText: z.string().optional().describe('Starter passage body (rules, --, prose and choices; no :: header). Defaults to a valid @end starter passage'),
+        tags: passageTags.optional().describe("Optional tags for the starter passage"),
+      },
+      mutating: true,
+      async run({ file, title, startPassage, rawText, tags }) {
+        const rel = normalizeRel(file)
+        if (!rel) throw new Error(`path "${file}" must be relative to the project root, without '..'`)
+        if (!/\.(twee|tw)$/i.test(rel)) throw new Error(`"${file}" must end with .twee or .tw`)
+        const full = safePath(project, rel)
+        const storiesDir = safePath(project, project.manifest.stories)
+        const relToStories = path.relative(
+          process.platform === "win32" ? storiesDir.toLowerCase() : storiesDir,
+          process.platform === "win32" ? full.toLowerCase() : full,
+        )
+        if (!relToStories || relToStories.startsWith("..") || path.isAbsolute(relToStories)) {
+          throw new Error(`story "${rel}" must be inside ${project.manifest.stories}/`)
+        }
+        if (existsSync(full)) throw new Error(`story "${rel}" already exists`)
+        const start = startPassage ?? "Start"
+        const body = normalRawText(rawText ?? "@end\n--\nThe story begins here.")
+        const escapedBody = body
+          .split("\n")
+          .map((ln) => (ln.startsWith("::") ? `\\${ln}` : ln))
+          .join("\n")
+        const ifid = randomUUID().toUpperCase()
+        const tagPart = tags && tags.length > 0 ? ` [${tags.map(escapeHeaderPart).join(" ")}]` : ""
+        const content = [
+          ":: StoryTitle",
+          title,
+          "",
+          ":: StoryData",
+          JSON.stringify({ ifid, start }, null, 2),
+          "",
+          `:: ${escapeHeaderPart(start)}${tagPart}`,
+          escapedBody,
+          "",
+        ].join("\n")
+        const parsed = parseTwee3(content, rel)
+        const parseErrors = parsed.diagnostics.filter((d) => d.severity === "error")
+        if (parseErrors.length > 0) {
+          throw new Error(`new story has parse errors:\n${parseErrors.map(formatDiag).join("\n")}`)
+        }
+        const checked = checkedStoryText(parsed.story, rel)
+        await writeAtomic(full, checked.text)
+        const schema = await loadSchema(project).catch(() => undefined)
+        const diagnostics = schema ? [...checked.diagnostics, ...lint(checked.story, schema)] : checked.diagnostics
+        const diff = unifiedDiff("", checked.text, rel)
+        const errors = diagnostics.filter((d) => d.severity === "error").length
+        return {
+          text: `Created story ${rel} ("${title}", start: ${start}).\n\n${diff}\n${plural(errors, "error")} in the file now.`,
+          data: { file: rel, title, start, ifid, diff, diagnostics },
+        }
+      },
+    }),
+
+    define({
+      name: "brief_edit",
+      description:
+        "Append or update a section in .river/brief.md using lock-safe atomic writes.",
+      inputSchema: {
+        section: z
+          .string()
+          .min(1)
+          .max(120)
+          .regex(/^[^\r\n]+$/, "one line")
+          .optional()
+          .describe('Markdown section heading to update or add (e.g. "Visual Direction" or "## Visual Direction"). Omit to append to the end of the brief'),
+        content: z.string().min(1).max(24_000).describe("Markdown content to write"),
+        mode: z
+          .enum(["replace", "append"])
+          .optional()
+          .describe('When section is given, "replace" replaces its body (default) and "append" appends to it'),
+      },
+      mutating: true,
+      async run({ section, content, mode }) {
+        const result = await withLock(briefLockFile(project.root), "the brief", async () => {
+          const target = briefPath(project.root)
+          const before = await readFile(target, "utf8").catch((err: NodeJS.ErrnoException) => {
+            if (err.code === "ENOENT") return ""
+            throw err
+          })
+          const nextLf = updateBriefText(before, {
+            ...(section !== undefined ? { section } : {}),
+            content,
+            ...(mode !== undefined ? { mode } : {}),
+          })
+          const after = before.includes("\r\n") ? nextLf.replace(/\n/g, "\r\n") : nextLf
+          await writeAtomic(target, after)
+          const diff = unifiedDiff(before, after, BRIEF_FILE)
+          return { diff }
+        })
+        const heading = section ? normalizeBriefHeading(section) : undefined
+        return {
+          text: `Updated ${BRIEF_FILE}${heading ? ` (${heading})` : ""}.\n\n${result.diff || "(no change to the file)"}`,
+          data: { file: BRIEF_FILE, section: heading ?? null, diff: result.diff },
+        }
       },
     }),
   ]
