@@ -477,7 +477,7 @@ func _run_tests() -> void:
 
 describe("Godot 4 runtime addon packaging", () => {
   it("resolves GODOT_RUNTIME_DIR with all addon files", () => {
-    for (const file of ["plugin.cfg", "river_plugin.gd", "river_story.gd", "river_runner.gd"]) {
+    for (const file of ["plugin.cfg", "river_bridge.gd", "river_plugin.gd", "river_story.gd", "river_runner.gd"]) {
       expect(existsSync(path.join(GODOT_RUNTIME_DIR, file)), file).toBe(true)
     }
   })
@@ -487,6 +487,7 @@ describe("Godot 4 runtime addon packaging", () => {
     const files = await installGodotRuntime(projectDir)
     expect(files.map((f) => path.basename(f))).toEqual([
       "plugin.cfg",
+      "river_bridge.gd",
       "river_plugin.gd",
       "river_runner.gd",
       "river_story.gd",
