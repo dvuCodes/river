@@ -182,6 +182,9 @@ interface CanvasProps {
   onTheme(t: CanvasTheme): void
   imageStatus: ImageGenStatus | null
   onOpenSettings(): void
+  onOpenPassage?(story: string, passageId: string): void
+  onOpenFrame?(shotId: string, frame?: number): void
+  onOpenAssets?(): void
   active?: boolean
 }
 
@@ -489,8 +492,11 @@ function CanvasInner(props: CanvasProps) {
             ? window.river.assetJobRevise(jobId)
             : window.river.jobRevise(jobId),
       viewLog: setLogOf,
+      ...(props.onOpenPassage ? { openPassage: props.onOpenPassage } : {}),
+      ...(props.onOpenFrame ? { openFrame: props.onOpenFrame } : {}),
+      ...(props.onOpenAssets ? { openAssets: props.onOpenAssets } : {}),
     }),
-    [commit, refresh, fail],
+    [commit, refresh, fail, props.onOpenPassage, props.onOpenFrame, props.onOpenAssets],
   )
   // Only a job's unlabelled summary note carries its bar; a writing job's labelled take notes are its options.
   const answerNotes = useMemo(() => new Set(cardList.flatMap((d) => (d.card.kind === "note" && d.card.pending && !d.card.label ? [d.card.pending.jobId] : []))), [cardList])
@@ -888,7 +894,14 @@ function CanvasInner(props: CanvasProps) {
             onEdgesChange={(changes) => setLinks((es) => changes.applyTo(es))}
             onNodeDragStop={(_e, _n, moved) => persistMoves(moved)}
             onSelectionDragStop={(_e, moved) => persistMoves(moved)}
-            onNodeDoubleClick={(_e, n) => imageOf(state?.cards[n.id]) && setLightbox(n.id)}
+            onNodeDoubleClick={(_e, n) => {
+              const dto = state?.cards[n.id]
+              if (dto?.view.kind === "passage" && !dto.view.missing && props.onOpenPassage) {
+                props.onOpenPassage(dto.view.story, dto.view.passageId)
+                return
+              }
+              if (imageOf(dto)) setLightbox(n.id)
+            }}
             nodesConnectable={false}
             nodesDraggable={tool === "select"}
             elementsSelectable={tool === "select"}

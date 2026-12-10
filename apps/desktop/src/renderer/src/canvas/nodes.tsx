@@ -30,6 +30,10 @@ export interface CanvasActions {
   reviseJob(jobId: string, kind: "concept" | "writing" | "asset"): Promise<void>
   /** Show the runner's log of a job started outside the app. */
   viewLog(jobId: string): void
+  /** Cross-view jumps from Canvas cards. */
+  openPassage?(story: string, passageId: string): void
+  openFrame?(shotId: string, frame?: number): void
+  openAssets?(): void
 }
 export const Actions = createContext<CanvasActions | null>(null)
 
@@ -708,8 +712,23 @@ export const CardView = memo(function CardView({ id, data, selected }: NodeProps
             ))}
             {view.missing && <p className="cnode-missing">{view.missing}</p>}
           </div>
-          <div className="cnode-cap">
-            passage · <span className="mono">{view.story.split("/").pop()}</span>
+          <div className="cnode-cap cnode-cap-row">
+            <span>
+              passage · <span className="mono">{view.story.split("/").pop()}</span>
+            </span>
+            {!view.missing && actions.openPassage && (
+              <button
+                type="button"
+                className="cnode-jump nodrag"
+                title="Open this passage in Story map (or double-click card)"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  actions.openPassage?.(view.story, view.passageId)
+                }}
+              >
+                Story map ↗
+              </button>
+            )}
           </div>
         </>
       )
@@ -725,6 +744,38 @@ export const CardView = memo(function CardView({ id, data, selected }: NodeProps
             frame(<CardImage url={view.url} size={view.size} alt={card.caption ?? card.source?.title ?? view.kind} />)
           )}
           <Caption id={id} card={card} view={view} />
+          {!pending && view.kind === "frame" && actions.openFrame && (
+            <div className="cnode-jump-bar">
+              <button
+                type="button"
+                className="cnode-jump nodrag"
+                data-action="jump-frame"
+                title={`Open shot ${view.shotId} in Frames`}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  actions.openFrame?.(view.shotId, view.frame)
+                }}
+              >
+                Open in Frames ↗
+              </button>
+            </div>
+          )}
+          {!pending && view.kind === "asset" && actions.openAssets && (
+            <div className="cnode-jump-bar">
+              <button
+                type="button"
+                className="cnode-jump nodrag"
+                data-action="jump-assets"
+                title="Open Asset Studio"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  actions.openAssets?.()
+                }}
+              >
+                Open in Assets ↗
+              </button>
+            </div>
+          )}
         </>
       )
     }

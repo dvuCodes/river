@@ -50,6 +50,7 @@ export function SpriteSlicerPanel(props: {
   onChangeIncludeAtlas(v: boolean): void
   onExportSelected(): void
   onExportUniformStrip(): void
+  onExportSpriteFrames(fps: number): void
   onUseSelectedAsReference(): void
   onPinSelectedToCanvas(): void
 }) {
@@ -86,6 +87,7 @@ export function SpriteSlicerPanel(props: {
     onChangeIncludeAtlas,
     onExportSelected,
     onExportUniformStrip,
+    onExportSpriteFrames,
     onUseSelectedAsReference,
     onPinSelectedToCanvas,
   } = props
@@ -503,6 +505,16 @@ export function SpriteSlicerPanel(props: {
               Export Uniform Godot Strip ({selectedSprites.length}f)
             </button>
           )}
+          <button
+            type="button"
+            className="btn full-btn"
+            data-action="export-sprite-frames"
+            disabled={busy || selectedSprites.length === 0}
+            onClick={() => onExportSpriteFrames(fps)}
+            title="Write a Godot 4 SpriteFrames (.tres) resource with AtlasTexture regions for the selected sprites"
+          >
+            Export Godot SpriteFrames (.tres)
+          </button>
           <div className="two-col">
             <button
               type="button"

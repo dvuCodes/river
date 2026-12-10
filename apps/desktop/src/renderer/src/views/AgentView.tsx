@@ -307,10 +307,11 @@ export function AgentView(props: {
   ctx: AgentContext
   setCtx(c: AgentContext): void
   storyRel: string | undefined
+  prefill?: { prompt: string; nonce: number } | undefined
   onSettings(): void
   active?: boolean
 }) {
-  const { session, status, onStatus, ctx, setCtx, storyRel, onSettings, active = true } = props
+  const { session, status, onStatus, ctx, setCtx, storyRel, prefill, onSettings, active = true } = props
   const [model, setModel] = useState<AgentModel>(status?.model ?? "claude-opus-5-5")
   const statusModel = status?.model
   useEffect(() => {
@@ -322,7 +323,20 @@ export function AgentView(props: {
   }
   const [prompt, setPrompt] = useState("")
   const log = useRef<HTMLDivElement>(null)
+  const composerRef = useRef<HTMLTextAreaElement>(null)
   useSmokeReady("agent", active && status !== null)
+
+  useEffect(() => {
+    if (!prefill) return
+    setPrompt(prefill.prompt)
+    window.setTimeout(() => {
+      const el = composerRef.current
+      if (el) {
+        el.focus()
+        el.setSelectionRange(el.value.length, el.value.length)
+      }
+    }, 30)
+  }, [prefill])
 
   useEffect(() => {
     log.current?.scrollTo({ top: log.current.scrollHeight })
@@ -517,6 +531,7 @@ export function AgentView(props: {
               {session.sessionByMode[ctx.mode] && <span className="sec-hint">continuing session</span>}
             </div>
             <textarea
+              ref={composerRef}
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
               onKeyDown={(e) => {

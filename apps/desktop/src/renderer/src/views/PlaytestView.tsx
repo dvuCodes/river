@@ -4,7 +4,9 @@ import { StateEditor, initialStateOf } from "../components/StateEditor"
 import { cx, errorText, prose, useSmokeReady } from "../util"
 
 export function PlaytestView(props: {
+  stories: string[]
   storyRel: string
+  onStory(rel: string): void
   story: StoryDTO | null
   snap: PlaySnapshot | null
   setSnap(s: PlaySnapshot | null): void
@@ -14,9 +16,10 @@ export function PlaytestView(props: {
   /** Nonce of the start request the current snapshot answers; kept in App so remounts do not restart. */
   startedNonce: number | null
   setStartedNonce(n: number): void
+  onEditPassage?(passageId: string): void
   active?: boolean
 }) {
-  const { storyRel, story, snap, setSnap, startReq, storyStale, startedNonce, setStartedNonce, active = true } = props
+  const { stories, storyRel, onStory, story, snap, setSnap, startReq, storyStale, startedNonce, setStartedNonce, onEditPassage, active = true } = props
   const [error, setError] = useState<string | null>(null)
 
   const call = async (fn: () => Promise<PlaySnapshot>) => {
@@ -45,8 +48,32 @@ export function PlaytestView(props: {
     <div className="view">
       <div className="toolbar">
         <span className="tb-label">Playtest</span>
-        <span className="tb-meta mono">{storyRel}</span>
+        {stories.length > 1 ? (
+          <label className="tb-field">
+            <span className="tb-label">Story</span>
+            <select value={storyRel} onChange={(e) => onStory(e.target.value)} aria-label="Story file">
+              {stories.map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : (
+          <span className="tb-meta mono">{storyRel}</span>
+        )}
         <div className="tb-spacer" />
+        {onEditPassage && (
+          <button
+            className="btn"
+            data-action="edit-passage"
+            disabled={!snap}
+            onClick={() => snap && onEditPassage(snap.passage.id)}
+            title="Jump to this passage in the Story map"
+          >
+            Edit passage
+          </button>
+        )}
         <button className="btn" disabled={!snap?.canUndo} onClick={() => snap && void call(() => window.river.playUndo(snap.sessionId))}>
           ↶ Undo
         </button>

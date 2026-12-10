@@ -444,10 +444,21 @@ function SendToBoard(props: { shotId: string; capture: CaptureDTO; board: string
   )
 }
 
-function ThreadCard(props: { thread: ReviewThread; n: number; active: boolean; onFocus(): void; onAgent(i: AgentIntent): void; onChanged(): void }) {
-  const { thread: t, n, active, onFocus, onAgent, onChanged } = props
+function ThreadCard(props: {
+  thread: ReviewThread
+  n: number
+  board: string
+  active: boolean
+  onFocus(): void
+  onAgent(i: AgentIntent): void
+  onOpenBoard(): void
+  onChanged(): void
+}) {
+  const { thread: t, n, board, active, onFocus, onAgent, onOpenBoard, onChanged } = props
   const [text, setText] = useState("")
   const [err, setErr] = useState<string | null>(null)
+  const [promoting, setPromoting] = useState(false)
+  const [promoted, setPromoted] = useState<{ board: string; created: boolean } | null>(null)
   const act = async (fn: () => Promise<unknown>) => {
     try {
       await fn()
@@ -455,6 +466,18 @@ function ThreadCard(props: { thread: ReviewThread; n: number; active: boolean; o
       onChanged()
     } catch (e) {
       setErr(errorText(e))
+    }
+  }
+  const promote = async () => {
+    setPromoting(true)
+    setErr(null)
+    try {
+      const res = await window.river.promoteThreadToBoard(board, t.target.shotId, t.id)
+      setPromoted({ board: res.board, created: res.created })
+    } catch (e) {
+      setErr(errorText(e))
+    } finally {
+      setPromoting(false)
     }
   }
   return (
@@ -485,6 +508,26 @@ function ThreadCard(props: { thread: ReviewThread; n: number; active: boolean; o
           </li>
         ))}
       </ul>
+      <div className="thread-promote-row" onClick={(e) => e.stopPropagation()}>
+        <button
+          type="button"
+          className="btn-tiny"
+          data-action="promote-thread"
+          disabled={promoting}
+          onClick={() => void promote()}
+          title={`Promote this review thread to a mark on the "${board}" Canvas board`}
+        >
+          {promoting ? "Promoting…" : "Promote to Canvas mark"}
+        </button>
+        {promoted && (
+          <span className="thread-promoted-note">
+            {promoted.created ? `Promoted to ${promoted.board}.` : `Already on ${promoted.board}.`}{" "}
+            <button type="button" className="link-btn" onClick={onOpenBoard}>
+              Open Canvas
+            </button>
+          </span>
+        )}
+      </div>
       {active && (
         <>
           <form
@@ -572,8 +615,15 @@ function PlanCard(props: { plan: ChangePlan; onAgent(i: AgentIntent): void; onCh
   )
 }
 
-export function FramesView(props: { tick: number; board: string; onAgent(i: AgentIntent): void; onOpenBoard(): void; active?: boolean }) {
-  const { tick, board, onAgent, active = true } = props
+export function FramesView(props: {
+  tick: number
+  board: string
+  focusShot?: { shotId: string; frame?: number | undefined; nonce: number } | undefined
+  onAgent(i: AgentIntent): void
+  onOpenBoard(): void
+  active?: boolean
+}) {
+  const { tick, board, focusShot, onAgent, onOpenBoard, active = true } = props
   const [data, setData] = useState<FramesDTO | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [shotId, setShotId] = useState<string | undefined>()
@@ -608,6 +658,19 @@ export function FramesView(props: { tick: number; board: string; onAgent(i: Agen
     }
   }, [tick, localTick])
   useSmokeReady("frames", active && (data !== null || error !== null))
+
+  const lastFocusNonceRef = useRef<number | null>(null)
+  useEffect(() => {
+    if (!focusShot || !data) return
+    if (lastFocusNonceRef.current === focusShot.nonce) return
+    if (!data.shots.some((s) => s.id === focusShot.shotId)) return
+    lastFocusNonceRef.current = focusShot.nonce
+    setShotId(focusShot.shotId)
+    setA(0)
+    setB(1)
+    setFrame(focusShot.frame ?? 0)
+    setDraft(undefined)
+  }, [focusShot, data])
 
   const refresh = () => setLocalTick((t) => t + 1)
   const shot: ShotDTO | undefined = data?.shots.find((s) => s.id === shotId)
@@ -900,7 +963,17 @@ export function FramesView(props: { tick: number; board: string; onAgent(i: Agen
             )}
             <ol className="thread-list">
               {threads.map((t, i) => (
-                <ThreadCard key={t.id} thread={t} n={i + 1} active={activeThread === t.id} onFocus={() => setActiveThread(t.id)} onAgent={onAgent} onChanged={refresh} />
+                <ThreadCard
+                  key={t.id}
+                  thread={t}
+                  n={i + 1}
+                  board={board}
+                  active={activeThread === t.id}
+                  onFocus={() => setActiveThread(t.id)}
+                  onAgent={onAgent}
+                  onOpenBoard={onOpenBoard}
+                  onChanged={refresh}
+                />
               ))}
               {threads.length === 0 && <li className="empty-note">No comments on this shot.</li>}
             </ol>
