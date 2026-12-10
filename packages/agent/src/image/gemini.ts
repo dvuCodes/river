@@ -53,8 +53,8 @@ export function resolveGeminiApiMode(model: string, explicit?: GeminiApiMode): G
 }
 
 function sanitizeMessage(text: string, apiKey?: string): string {
-  const clean = text.replace(/\s+/g, " ").trim().slice(0, 400)
-  return apiKey ? clean.split(apiKey).join("[redacted]") : clean
+  const redacted = apiKey ? text.split(apiKey).join("[redacted]") : text
+  return redacted.replace(/\s+/g, " ").trim().slice(0, 400)
 }
 
 function normalizeBaseUrl(raw?: string): string {
@@ -385,21 +385,42 @@ function buildGenerateContentRequest(req: ImageGenerateInput, model: string, api
   }
 }
 
-function extractApiError(bodyText: string, apiKey: string): string {
+function parseApiErrorPayload(bodyText: string, apiKey: string): { detail: string; reasons: string[] } {
   try {
     const parsed = JSON.parse(bodyText) as unknown
-    if (isRecord(parsed) && isRecord(parsed.error) && typeof parsed.error.message === "string") {
-      return sanitizeMessage(parsed.error.message, apiKey)
+    const entries = Array.isArray(parsed) ? parsed : [parsed]
+    const reasons: string[] = []
+    let detail: string | undefined
+    for (const envelope of entries) {
+      if (!isRecord(envelope) || !isRecord(envelope.error)) continue
+      const errObj = envelope.error
+      if (Array.isArray(errObj.details)) {
+        for (const item of errObj.details) {
+          if (isRecord(item) && typeof item.reason === "string" && item.reason.trim()) {
+            reasons.push(item.reason.trim())
+          }
+        }
+      }
+      if (detail === undefined && typeof errObj.message === "string") {
+        detail = sanitizeMessage(errObj.message, apiKey)
+      }
+    }
+    if (detail !== undefined || reasons.length > 0) {
+      return { detail: detail ?? sanitizeMessage(bodyText, apiKey), reasons }
     }
   } catch {
     // Fall through to raw clipped body text.
   }
-  return sanitizeMessage(bodyText, apiKey)
+  return { detail: sanitizeMessage(bodyText, apiKey), reasons: [] }
 }
 
 function mapHttpError(status: number, bodyText: string, apiKey: string): Error {
-  const detail = extractApiError(bodyText, apiKey)
-  if (status === 401 || status === 403) {
+  const { detail, reasons } = parseApiErrorPayload(bodyText, apiKey)
+  const isInvalidKey =
+    status === 401 ||
+    status === 403 ||
+    (status === 400 && (reasons.includes("API_KEY_INVALID") || /api key not valid/i.test(detail)))
+  if (isInvalidKey) {
     return new Error(
       `Google Gemini rejected the API key (HTTP ${status}). Check your key in Settings or GEMINI_API_KEY.${detail ? ` (${detail})` : ""}`,
     )

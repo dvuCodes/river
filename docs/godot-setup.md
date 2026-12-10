@@ -4,15 +4,15 @@ This guide makes an existing Godot repo a River project: a story River can lint,
 
 ## Run River
 
-River runs from its own checkout. Pass your game's folder after the command (or as `--root`); a relative path is read from the folder you are in, even through `pnpm -C`:
+River runs from its own checkout. Pass your game's folder after the command (or as `--root`); when running via `bun --cwd`, pass `"$PWD"` (or an absolute path) since Bun changes the working directory before running the script:
 
 ```sh
 cd my-game
-pnpm -C ../river river lint .
-pnpm -C ../river river paths . --summary
+bun --cwd ../river river lint "$PWD"
+bun --cwd ../river river paths "$PWD" --summary
 ```
 
-Every command takes the folder the same way: `river <command> [dir]`, and `river <command> <subcommand> [dir]` for `frames`, `captures`, `checkpoints`, `godot`, `voice`, `i18n`, `board`, `card`, `mark`, `job`, `write-job`, `asset-job` and `asset`. `river --help` lists them.
+Every command takes the folder the same way: `river <command> [dir]`, and `river <command> <subcommand> [dir]` for `frames`, `captures`, `checkpoints`, `godot`, `voice`, `i18n`, `board`, `card`, `mark`, `job`, `write-job`, `asset-job`, `asset`, `asset-studio` and `audio`. `river --help` lists them.
 
 ## The files
 
@@ -99,7 +99,7 @@ Add this to `.gitignore`:
 | `editable` | Globs a change plan may name for the implementer to edit. Default `["data/**", "tools/shots/**"]`. |
 | `checkData` | Optional. A command River runs to compare the story with your game's own data (see below). |
 | `copyBudgets` | Optional. Map of passage tag (or `"*"` for every passage) to character and line limits (`titleChars`, `bodyChars`, `bodyLines`, `choiceLabelChars`, `hintChars`) checked by narrative lint (`copy-budget-exceeded`). When several tags apply, the smallest limit wins. |
-| `imageGen` | Optional. Defaults for AI image asset generation: `provider`, `model`, `assetsDir`, `aspectRatio` (`"1:1"`, `"16:9"`, `"9:16"`, `"4:3"`, `"3:4"`, `"3:2"`, `"2:3"`), `size` (`"1K"`, `"2K"`, `"4K"`), `background` (`"transparent"`, `"opaque"`, `"auto"`), `format` (`"png"`, `"svg"`, `"webp"`, `"jpeg"`), `category` (`"sprite"`, `"sprite-sheet"`, `"tileset"`, `"prop"`, `"backdrop"`, `"fx"`, `"ui"`), `count` (`1`–`5`), `stylePrompt`, `palette` (hex colors), `outlineColor`, `fontFamily`, `typographyStyle`, and `sceneEffects` (`lighting`, `shadows`, `reflections`, `surfaceConformance`, `atmosphere`). |
+| `imageGen` | Optional. Defaults for AI image asset generation: `provider`, `model`, `assetsDir`, `aspectRatio` (`"1:1"`, `"16:9"`, `"9:16"`, `"4:3"`, `"3:4"`, `"3:2"`, `"2:3"`), `size` (`"1K"`, `"2K"`, `"4K"`), `background` (`"transparent"`, `"opaque"`, `"auto"`), `format` (`"png"`, `"svg"`, `"webp"`, `"jpeg"`), `category` (`"sprite"`, `"sprite-sheet"`, `"tileset"`, `"prop"`, `"backdrop"`, `"fx"`, `"ui"`), `count` (`1`–`5`), `stylePrompt`, `palette` (hex colors), `outlineColor`, `fontFamily`, `typographyStyle`, and `sceneEffects` (`lighting`: `"neutral"` \| `"top-down-2d"` \| `"rim-lit"` \| `"neon-cyber"` \| `"warm-sunset"` \| `"dramatic"`, `shadows`: `"none"` \| `"soft"` \| `"crisp"` \| `"dramatic"`, `reflections`: `"none"` \| `"subtle"` \| `"metallic"` \| `"glass"` \| `"water"`, `surfaceConformance`, `atmosphere`). |
 | `shots` | The frames River can capture (see below). |
 
 Values in `adapter` can use `$NAME` or `${NAME}` for environment variables.

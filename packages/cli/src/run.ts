@@ -82,7 +82,7 @@ export interface RunIo {
 const HELP = `river <command> [dir] [options]
 
 [dir] is the game's root folder, the one that holds river.json. Give it as the argument after the command
-(after the subcommand for frames, captures, checkpoints, godot, tables, review, voice, i18n, board, card, mark, job, write-job, asset-job, asset and asset-studio)
+(after the subcommand for frames, captures, checkpoints, godot, tables, review, voice, i18n, board, card, mark, job, write-job, asset-job, asset, asset-studio and audio)
 or as --root <dir>; the default is the current folder. Relative paths are read from the folder you ran river in.
 
 Project:
@@ -133,6 +133,8 @@ Frames & Engine:
                                            run headless Godot --check-only across project .gd scripts
   godot probe [dir] --scene <res://...> --steps <json> [--out <dir>] [--json]
                                            boot a Godot scene, run scripted steps, and capture SceneTree snapshots
+                                           (ops: wait_frames, action_press, action_release, set_prop, call, snapshot;
+                                           e.g. '[{"op":"wait_frames","count":2},{"op":"snapshot","label":"boot"}]')
 
 Storyboard (--board defaults to main):
   board show [dir]                         the board as agents read it: cards, marks with threads, arrows
@@ -188,8 +190,9 @@ Storyboard (--board defaults to main):
                                            export an Asset Studio turn into the game project's assets folder
   providers [--json]                       list registered LLM, image, and audio providers
   audio providers [--json]                 list registered audio providers
-  audio generate <prompt> --kind sfx|vo|music --out <rel> [--provider procedural-wav] [--duration 0.4] [--seed 1] [--voice <id>] [--overwrite] [--json]
-                                           generate an audio file (offline procedural WAV SFX or remote provider)
+  audio generate [dir] --prompt "..." --kind sfx|vo|music --out <rel> [--provider procedural-wav] [--duration 0.4] [--seed 1] [--voice <id>] [--overwrite] [--json]
+                                           generate an audio file (offline procedural WAV SFX or remote provider;
+                                           also accepts positional "<prompt> [dir]" or "[dir] <prompt>")
 
 --model takes any model id (default claude-sonnet-5-5; for example claude-opus-5-5 or claude-haiku-4-5).
 `
@@ -563,9 +566,31 @@ export async function run(argv: string[], io: RunIo = {}): Promise<number> {
           return await cmdAudio(sub, { ...values, root: root(args[0]) }, out, err)
         }
         if (sub === "generate") {
-          const [first, second] = upTo(args, 2, 'audio generate <prompt> [dir] --kind sfx --out <path>')
-          const prompt = values.prompt ?? first
-          const dir = values.prompt !== undefined ? first : second
+          const maxArgs = values.prompt !== undefined ? 1 : 2
+          const [first, second] = upTo(args, maxArgs, 'audio generate [dir] --prompt "..." --kind sfx --out <path>')
+          let prompt = values.prompt
+          let dir: string | undefined
+          if (prompt !== undefined) {
+            dir = first
+          } else if (first !== undefined && second !== undefined) {
+            const firstExists = existsSync(resolve(cwd, first))
+            const secondExists = existsSync(resolve(cwd, second))
+            const firstIsDir =
+              firstExists && !secondExists
+                ? true
+                : !firstExists && secondExists
+                  ? false
+                  : isPathArg(cwd, first) && !isPathArg(cwd, second)
+            if (firstIsDir) {
+              dir = first
+              prompt = second
+            } else {
+              prompt = first
+              dir = second
+            }
+          } else {
+            prompt = first
+          }
           return await cmdAudio(sub, { ...values, prompt, root: root(dir) }, out, err)
         }
         return await cmdAudio(sub, { ...values, root: root(args[0]) }, out, err)

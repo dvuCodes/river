@@ -217,6 +217,10 @@ describe.skipIf(!GODOT_BIN)("CLI godot inspect, check, and probe (GODOT_BIN)", {
     const exportRes = await cli(["export", dir])
     expect(exportRes.code).toBe(0)
 
+    const captureRes = await cli(["capture", dir, "title"])
+    expect(captureRes.code).toBe(0)
+    expect(captureRes.out).toContain("captured title")
+
     const inspectRes = await cli(["godot", "inspect", dir, "--json"])
     expect(inspectRes.code).toBe(0)
     const inspected = JSON.parse(inspectRes.out) as {

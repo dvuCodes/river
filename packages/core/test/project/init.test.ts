@@ -38,6 +38,9 @@ describe("initProject", () => {
     const project = await loadProject(res.root)
     expect(project.manifest.name).toBe("Lantern Gate")
     expect(project.manifest.engine).toBe("godot")
+    expect(project.manifest.adapter).toEqual({
+      godot: { bin: "$GODOT_BIN", project: "." },
+    })
     expect(project.manifest.shots).toEqual([
       { id: "title", scene: "res://scenes/main.tscn", setup: "res://tools/shots/title.gd", count: 1 },
     ])

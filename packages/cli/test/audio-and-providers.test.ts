@@ -125,5 +125,60 @@ describe("CLI providers and audio commands", () => {
     ])
     expect(ok.code).toBe(0)
     expect(ok.out).toContain("wrote audio/coin.wav")
+
+    // Consistent positional [dir] forms (without --root)
+    const dirWithPromptFlag = await cli([
+      "audio",
+      "generate",
+      root,
+      "--prompt",
+      "metallic chime",
+      "--kind",
+      "sfx",
+      "--out",
+      "audio/chime_flag.wav",
+    ])
+    expect(dirWithPromptFlag.code).toBe(0)
+    expect(dirWithPromptFlag.out).toContain("wrote audio/chime_flag.wav")
+
+    const dirThenPrompt = await cli([
+      "audio",
+      "generate",
+      root,
+      "metallic chime",
+      "--kind",
+      "sfx",
+      "--out",
+      "audio/chime_pos.wav",
+    ])
+    expect(dirThenPrompt.code).toBe(0)
+    expect(dirThenPrompt.out).toContain("wrote audio/chime_pos.wav")
+
+    const slashPrompt = await cli([
+      "audio",
+      "generate",
+      root,
+      "sci-fi/laser",
+      "--kind",
+      "sfx",
+      "--out",
+      "audio/laser.wav",
+    ])
+    expect(slashPrompt.code).toBe(0)
+    expect(slashPrompt.out).toContain("wrote audio/laser.wav")
+
+    const extraWithFlag = await cli([
+      "audio",
+      "generate",
+      root,
+      "unexpected-extra",
+      "--prompt",
+      "metallic chime",
+      "--kind",
+      "sfx",
+      "--out",
+      "audio/extra.wav",
+    ])
+    expect(extraWithFlag.code).toBe(2)
   })
 })

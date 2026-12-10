@@ -47,7 +47,7 @@ function createWindow(): BrowserWindow {
     minHeight: 600,
     show: false,
     title: "River",
-    backgroundColor: nativeTheme.shouldUseDarkColors ? "#14181a" : "#f3f2ee",
+    backgroundColor: "#080a0d",
     autoHideMenuBar: true,
     webPreferences: {
       preload: join(here, "../preload/index.cjs"),
@@ -58,7 +58,17 @@ function createWindow(): BrowserWindow {
       backgroundThrottling: !isSmoke,
     },
   })
-  w.once("ready-to-show", () => w.show())
+  let shown = false
+  const showWindow = () => {
+    if (shown || w.isDestroyed()) return
+    shown = true
+    w.off("ready-to-show", showWindow)
+    w.webContents.off("did-finish-load", showWindow)
+    if (!w.isVisible()) w.show()
+    if (!isSmoke) w.focus()
+  }
+  w.once("ready-to-show", showWindow)
+  w.webContents.once("did-finish-load", showWindow)
   // River is one page: no link or script may take the window elsewhere or open another one.
   w.webContents.on("will-navigate", (e) => {
     if (e.url !== w.webContents.getURL()) e.preventDefault()

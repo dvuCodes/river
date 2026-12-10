@@ -115,7 +115,16 @@ export function registerApproval(deps: ApprovalDeps): Approvals {
     win.on("closed", () => {
       if (slot === s) slot = null
     })
-    win.once("ready-to-show", () => win.show())
+    let shown = false
+    const showWindow = () => {
+      if (shown || win.isDestroyed()) return
+      shown = true
+      win.off("ready-to-show", showWindow)
+      win.webContents.off("did-finish-load", showWindow)
+      if (!win.isVisible()) win.show()
+    }
+    win.once("ready-to-show", showWindow)
+    win.webContents.once("did-finish-load", showWindow)
     // One page: nothing in it may navigate, open a window or attach a webview.
     win.webContents.on("will-navigate", (e) => e.preventDefault())
     win.webContents.on("will-redirect", (e) => e.preventDefault())

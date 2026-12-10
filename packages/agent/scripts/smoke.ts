@@ -2,7 +2,7 @@
  * Live smoke test: one small "plan" turn against a temp copy of examples/park-walk.
  * Spends real API credit. Needs ANTHROPIC_API_KEY in the environment and packages/mcp/src/main.ts.
  *
- *   pnpm tsx packages/agent/scripts/smoke.ts [claude-sonnet-5-5|claude-opus-5-5]
+ *   bunx tsx packages/agent/scripts/smoke.ts [claude-sonnet-5-5|claude-opus-5-5]
  */
 import { execFileSync } from "node:child_process"
 import { cpSync, existsSync, mkdtempSync, rmSync } from "node:fs"
