@@ -2,12 +2,11 @@ extends SceneTree
 ## Captures many River shots in one Godot process (one start-up instead of one per shot).
 ## Run: "$GODOT_BIN" --path <project> --disable-vsync -s <abs path>/batch_capture.gd -- --manifest=<abs path>.json
 ## The manifest is a JSON array of { "id", "scene", "setup" (may be ""), "outDir", "count", "ticks" (default 3) }.
-## count 1 saves <outDir>/frame_00.png after 30 frames, like tools/capture.gd. count > 1 waits 10 frames after
-## the setup script, then saves frame_00.png, frame_01.png ... with `ticks` hand-stepped 1/60 s ticks between
-## them, like tools/capture_frames.gd. Each scene is freed before the next shot starts.
+## count 1 saves <outDir>/frame_00.png after 30 real SceneTree frames, like tools/capture.gd. count > 1 waits 10 real
+## frames after the setup script, then saves frame_00.png, frame_01.png ... advancing `ticks` real physics/process frames
+## between them so PhysicsServer, AnimationPlayer, Timer, Tween and Particles advance. Each scene is freed before the next shot.
 ## Any load, setup or save error prints the shot id and exits with code 1.
 
-const DT: float = 1.0 / 60.0
 const SINGLE_WAIT_FRAMES: int = 30
 const FRAMES_WAIT_FRAMES: int = 10
 
@@ -62,7 +61,7 @@ func _capture(entry: Dictionary) -> bool:
 	var out_dir: String = str(entry.get("outDir", ""))
 	# JSON numbers arrive as floats.
 	var count: int = int(str(entry.get("count", 1)).to_float())
-	var ticks: int = int(str(entry.get("ticks", 3)).to_float())
+	var ticks: int = maxi(0, int(str(entry.get("ticks", 3)).to_float()))
 	if scene_path.is_empty() or out_dir.is_empty() or count < 1:
 		push_error("batch_capture: shot %s needs scene, outDir and a count of at least 1" % id)
 		return false
@@ -88,27 +87,33 @@ func _capture(entry: Dictionary) -> bool:
 
 	var ok: bool = true
 	if count == 1:
-		for i: int in SINGLE_WAIT_FRAMES:
-			await process_frame
+		await _wait_real_frames(SINGLE_WAIT_FRAMES)
 		await RenderingServer.frame_post_draw
 		ok = _save(id, "%s/frame_00.png" % out_dir)
 	else:
-		for i: int in FRAMES_WAIT_FRAMES:
-			await process_frame
+		await _wait_real_frames(FRAMES_WAIT_FRAMES)
 		for shot: int in count:
 			await RenderingServer.frame_post_draw
 			if not _save(id, "%s/frame_%02d.png" % [out_dir, shot]):
 				ok = false
 				break
-			for tick: int in ticks:
-				_step(scene)
-			await process_frame
+			if shot + 1 < count:
+				if ticks > 0:
+					await _wait_real_frames(ticks)
+				else:
+					await process_frame
 
 	scene.queue_free()
 	await process_frame
 	if ok:
 		print("batch_capture: shot %s saved %d frame%s to %s" % [id, count, "" if count == 1 else "s", out_dir])
 	return ok
+
+
+func _wait_real_frames(frames: int) -> void:
+	for _i: int in frames:
+		await physics_frame
+		await process_frame
 
 
 func _save(id: String, path: String) -> bool:
@@ -118,13 +123,3 @@ func _save(id: String, path: String) -> bool:
 		push_error("batch_capture: shot %s cannot save %s (%s)" % [id, path, error_string(err)])
 		return false
 	return true
-
-
-func _step(node: Node) -> void:
-	if node.get_script() != null:
-		if node.has_method("_physics_process"):
-			node.call("_physics_process", DT)
-		if node.has_method("_process"):
-			node.call("_process", DT)
-	for child: Node in node.get_children():
-		_step(child)
