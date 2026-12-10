@@ -112,4 +112,6 @@ export {
   type StudioTurnExportResult,
 } from "./asset-studio"
 export * from "./image/index"
+export * from "./audio/index"
+export * from "./providers/llm"
 export { applyStoryEdits, newPassage, touchedPassages, StoryEditSchema, StoryEditsSchema, type StoryEdit } from "./story-edits"
