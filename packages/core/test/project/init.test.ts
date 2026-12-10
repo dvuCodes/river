@@ -43,6 +43,9 @@ describe("initProject", () => {
     ])
     expect(project.manifest.editable).toEqual(["data/**", "scripts/**", "scenes/**", "tools/shots/**"])
 
+    const projectGodot = readFileSync(path.join(res.root, "project.godot"), "utf8")
+    expect(projectGodot).toContain('[editor_plugins]\n\nenabled=PackedStringArray("res://addons/river/plugin.cfg")')
+
     const mainGd = readFileSync(path.join(res.root, "scripts/main.gd"), "utf8")
     expect(mainGd).toContain("RiverStory.load_from_file")
     expect(mainGd).toContain("RiverRunner.new()")

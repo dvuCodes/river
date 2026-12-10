@@ -143,6 +143,10 @@ function godotProjectFile(name: string): string {
     "window/size/viewport_width=1280",
     "window/size/viewport_height=720",
     "",
+    "[editor_plugins]",
+    "",
+    'enabled=PackedStringArray("res://addons/river/plugin.cfg")',
+    "",
   ].join("\n")
 }
 
