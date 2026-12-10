@@ -614,7 +614,7 @@ export function registerIpc(windowGetter: () => BrowserWindow | null, opts: { jo
     sessions.get(id)?.pt.undo()
     return snapshot(id)
   })
-  handle("play:setVar", (id: string, name: string, value: number | string | boolean) => {
+  handle("play:setVar", (id: string, name: string, value: number | string | boolean | string[]) => {
     sessions.get(id)?.pt.setVar(name, value)
     return snapshot(id)
   })
