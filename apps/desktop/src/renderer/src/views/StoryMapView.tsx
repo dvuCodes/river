@@ -871,8 +871,8 @@ export function StoryMapView(props: {
         )}
         {story && <ExportButton storyRel={storyRel} />}
         {hasCheckData && <CheckDataButton />}
-        <button className="btn btn-primary" disabled={!selected} onClick={() => selected && playFromPassage(selected.name)}>
-          ▶ Play from here
+        <button className="btn btn-primary" disabled={!selected} title="Playtest from the selected passage" onClick={() => selected && playFromPassage(selected.name)}>
+          ▶ Play
         </button>
       </StoryToolbar>
       {storyError ? (
