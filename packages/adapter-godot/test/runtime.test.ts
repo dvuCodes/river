@@ -516,6 +516,212 @@ describe.skipIf(!bin)("Godot 4 runtime addon headless execution (GODOT_BIN)", { 
     expect(res.code, `godot test script failed:\n${res.output}`).toBe(0)
     expect(res.output).toContain("ALL_TESTS_PASSED")
   })
+
+  it("enforces core parity for templates, conditions, onceKey, set_var, @end interrupts, and bounded undo history", async () => {
+    const projectDir = path.join(scratch, "godot-parity")
+    mkdirSync(projectDir, { recursive: true })
+    await installGodotRuntime(projectDir)
+    writeFileSync(path.join(projectDir, "project.godot"), STRICT_PROJECT_GODOT, "utf8")
+
+    const parityStory = {
+      schema: 1,
+      id: "parity_suite",
+      title: "Parity Suite",
+      start: "start",
+      state: {
+        energy: { type: "number", min: 0, max: 100, initial: 80 },
+        coins: { type: "int", min: -5, max: 10, initial: 2 },
+        rainy: { type: "bool", initial: false },
+        mood: { type: "enum", values: ["CALM", "EXCITED"], initial: "CALM" },
+      },
+      passages: {
+        start: {
+          name: "Start",
+          tags: [],
+          onEnter: [],
+          ending: false,
+          text: "Start.",
+          choices: [
+            { label: "Loop", to: "start", cost: [], set: [] },
+            { label: "Once action", to: "gate-1", once: true, cost: [], set: [] },
+          ],
+        },
+        "gate-1": {
+          name: "Gate 1",
+          tags: [],
+          onEnter: [],
+          ending: false,
+          text: "At gate-1.",
+          choices: [{ label: "Back", to: "start", cost: [], set: [] }],
+        },
+        "3_doors": {
+          name: "3 Doors",
+          tags: [],
+          onEnter: [],
+          ending: false,
+          text: "Three doors.",
+          choices: [{ label: "Back", to: "start", cost: [], set: [] }],
+        },
+        fatal_interrupt: {
+          name: "Fatal Interrupt",
+          tags: ["interrupt"],
+          interrupt: true,
+          when: { kind: "cmp", variable: "rainy", op: "==", value: true },
+          onEnter: [],
+          ending: true,
+          text: "Sudden end.",
+          choices: [],
+        },
+      },
+    }
+    writeFileSync(path.join(projectDir, "parity.json"), JSON.stringify(parityStory, null, 2), "utf8")
+
+    const parityScript = `extends SceneTree
+
+var _failures: Array[String] = []
+
+
+func _assert(cond: bool, msg: String) -> void:
+	if not cond:
+		_failures.append(msg)
+		printerr("FAIL: " + msg)
+
+
+func _initialize() -> void:
+	_run()
+	if _failures.is_empty():
+		print("ALL_PARITY_TESTS_PASSED")
+		quit(0)
+	else:
+		printerr("FAILED COUNT: %d" % _failures.size())
+		quit(1)
+
+
+func _run() -> void:
+	var story: RiverStory = RiverStory.load_from_file("res://parity.json")
+	_assert(story != null, "parity.json loaded")
+	if story == null:
+		return
+
+	var r: RiverRunner = RiverRunner.new()
+	r.start(story)
+
+	# 1. Inline templates: [[...]] links, escapes (\|, \\, \{, \}), extra | rejection, whitespace before ':'
+	_assert(r.render_text("[[Go|{energy}]]") == "[[Go|{energy}]]", "link skips var interpolation")
+	_assert(r.render_text("{when energy >= 80: [[Pet|Pet him]] | no}") == "[[Pet|Pet him]]", "link pipe inside when branch does not split")
+	_assert(r.render_text("{when energy >= 80: a \\\\| b \\\\} c \\\\\\\\ d}") == "a | b } c \\\\ d", "escapes inside template unescape | } \\\\")
+	_assert(r.render_text("{when energy >= 80: left \\\\\\\\| right}") == "left \\\\", "escaped backslash before real pipe splits cleanly")
+	_assert(r.render_text("{when energy < 80: left \\\\\\\\| right}") == "right", "escaped backslash before real pipe picks else branch")
+	_assert(r.render_text("\\\\{energy\\\\} plain \\\\| \\\\\\\\") == "{energy} plain \\\\| \\\\\\\\", "plain prose only unescapes { and }")
+	_assert(r.render_text("{when energy >= 80: a | b | c}") == "{when energy >= 80: a | b | c}", "extra pipe in when renders verbatim")
+	_assert(r.render_text("{ once : First }") == "First", "optional whitespace before colon in once")
+	_assert(r.render_text("{ cycle : One | Two }") == "One", "optional whitespace before colon in cycle")
+	var shuf: String = r.render_text("{ shuffle  : Alpha | Beta }")
+	_assert(shuf == "Alpha" or shuf == "Beta", "optional whitespace before colon in shuffle: " + shuf)
+	_assert(r.render_text("{ energy }") == "{ energy }", "spaced var name stays verbatim")
+
+	# 2. Conditions: visited(id) with comparisons, bare visits(id) rejected, ident rules, special passage ids
+	_assert(r.render_text("{when visited(start) >= 1: yes | no}") == "yes", "visited(id) allows >= comparison")
+	_assert(r.render_text("{when visited(start) >= 2: yes | no}") == "no", "visited(id) >= 2 false on visit 1")
+	_assert(r.render_text("{when visits(start): bad | else}") == "{when visits(start): bad | else}", "bare visits(id) rejected")
+	_assert(r.render_text("{when visits(start) > many: bad | else}") == "{when visits(start) > many: bad | else}", "visits(id) rejects non-number")
+	_assert(r.render_text("{when a-b == 1: bad | else}") == "{when a-b == 1: bad | else}", "hyphen rejected in variable name")
+	_assert(r.render_text("{when visited(gate-1) == 0: unvisited | seen}") == "unvisited", "hyphenated passage id works in visited()")
+	_assert(r.render_text("{when visited(3_doors) == 0: unvisited | seen}") == "unvisited", "digit-starting passage id works in visited()")
+	_assert(r.render_text("{when visited(\\"3 doors\\") == 0: unvisited | seen}") == "unvisited", "quoted passage id works in visited()")
+
+	# 3. onceKey emits passageId#index and loads legacy passageId:index
+	_assert(r.choose(1), "take @once choice 1 to gate-1")
+	_assert(r.choose(0), "return to start from gate-1")
+	var snap: Dictionary = r.to_dict()
+	var used: Dictionary = snap["used_once"] as Dictionary
+	_assert(used.has("start#1") and not used.has("start:1"), "to_dict emits start#1: " + str(used))
+	_assert(r.render_text("{when visited(gate-1): seen_gate | nope}") == "seen_gate", "visited(gate-1) true after visiting")
+
+	var legacy_runner: RiverRunner = RiverRunner.new()
+	var legacy_loaded: bool = legacy_runner.from_dict({
+		"passage_id": "start",
+		"state": { "energy": 80.0, "coins": 2, "rainy": false, "mood": "CALM" },
+		"visits": { "start": 2, "gate-1": 1 },
+		"used_once": { "start:1": true },
+		"return_to": "",
+		"turn": 2,
+		"cooldowns": {},
+	}, story)
+	_assert(legacy_loaded, "legacy save loads cleanly")
+	var legacy_choices: Array[Dictionary] = legacy_runner.get_choices()
+	_assert(legacy_choices[1]["open"] == false and legacy_choices[1]["closed_by"] == "once", "legacy start:1 closes @once choice")
+	var re_saved: Dictionary = legacy_runner.to_dict()["used_once"] as Dictionary
+	_assert(re_saved.has("start#1") and not re_saved.has("start:1"), "re-saved legacy once key normalized to start#1")
+
+	# 4. set_var validation and clamping
+	var state_events: Array[String] = []
+	r.state_changed.connect(func(v: String, _old_v: Variant, new_v: Variant) -> void:
+		state_events.append("%s=%s" % [v, str(new_v)])
+	)
+	_assert(not r.set_var("undeclared", 42), "set_var rejects unknown variable")
+	_assert(not r.get_state().has("undeclared"), "unknown variable not added to state")
+	_assert(not r.set_var("mood", "ANGRY"), "set_var rejects invalid enum value")
+	_assert(r.get_state()["mood"] == "CALM", "invalid enum leaves state intact")
+	_assert(not r.set_var("mood", 123), "set_var rejects non-string for enum")
+	_assert(not r.set_var("rainy", "yes"), "set_var rejects non-bool for bool")
+	_assert(not r.set_var("coins", 3.5), "set_var rejects non-integer float for int")
+	_assert(not r.set_var("energy", "high"), "set_var rejects string for number")
+	_assert(not r.set_var("energy", NAN), "set_var rejects NAN for number")
+	_assert(state_events.is_empty(), "rejected set_var calls emit no state_changed: " + str(state_events))
+	_assert(r.set_var("energy", 150.0), "set_var clamps number above max")
+	_assert(r.get_state()["energy"] == 100.0, "energy clamped to 100")
+	_assert(r.set_var("coins", -99), "set_var clamps int below min")
+	_assert(r.get_state()["coins"] is int and r.get_state()["coins"] == -5, "coins clamped to -5")
+	_assert(r.set_var("mood", "EXCITED"), "set_var accepts valid enum")
+	_assert(r.get_state()["mood"] == "EXCITED", "mood updated to EXCITED")
+
+	# 5. Manual trigger_interrupt() on an @end interrupt clears return_to
+	var end_runner: RiverRunner = RiverRunner.new()
+	end_runner.start(story)
+	_assert(end_runner.set_var("rainy", true), "set rainy=true")
+	_assert(end_runner.trigger_interrupt("fatal_interrupt"), "manual trigger_interrupt succeeds on @end interrupt")
+	_assert(end_runner.is_over(), "runner is_over after @end interrupt")
+	var end_snap: Dictionary = end_runner.to_dict()
+	_assert(str(end_snap["return_to"]) == "", "manual @end interrupt does not set stale return_to: " + str(end_snap["return_to"]))
+
+	# 6. Bounded undo serialization in to_dict()
+	var long_runner: RiverRunner = RiverRunner.new()
+	long_runner.start(story)
+	for _step_i: int in 60:
+		long_runner.choose(0)
+	var default_snap: Dictionary = long_runner.to_dict()
+	var default_hist: Array = default_snap["history"] as Array
+	_assert(default_hist.size() == RiverRunner.DEFAULT_MAX_HISTORY, "default to_dict caps history to %d, got %d" % [RiverRunner.DEFAULT_MAX_HISTORY, default_hist.size()])
+	_assert(int((default_hist[default_hist.size() - 1] as Dictionary)["turn"]) == 60, "capped history ends at latest turn 60")
+	_assert(int((default_hist[0] as Dictionary)["turn"]) == 11, "capped history starts at turn 11")
+
+	long_runner.max_history = 5
+	var small_hist: Array = long_runner.to_dict()["history"] as Array
+	_assert(small_hist.size() == 5, "configurable max_history=5 caps history to 5, got %d" % small_hist.size())
+	_assert(int((small_hist[0] as Dictionary)["turn"]) == 56, "max_history=5 starts at turn 56")
+
+	var uncapped_hist: Array = long_runner.to_dict(0)["history"] as Array
+	_assert(uncapped_hist.size() == 61, "to_dict(0) disables cap and returns all 61 steps, got %d" % uncapped_hist.size())
+
+	var reloaded_bounded: RiverRunner = RiverRunner.new()
+	_assert(reloaded_bounded.from_dict(long_runner.to_dict(), story), "bounded save reloads cleanly")
+	_assert(reloaded_bounded.get_turn() == 60, "reloaded bounded save keeps turn 60")
+	var undo_steps: int = 0
+	while reloaded_bounded.undo():
+		undo_steps += 1
+	_assert(undo_steps == 4, "reloaded 5-entry save allows 4 undos, got %d" % undo_steps)
+`
+    writeFileSync(path.join(projectDir, "test_parity.gd"), parityScript, "utf8")
+
+    const imp = await runGodot(bin!, ["--headless", "--path", projectDir, "--import"])
+    expect(imp.code, `godot --import failed:\n${imp.output}`).toBe(0)
+
+    const res = await runGodot(bin!, ["--headless", "--path", projectDir, "-s", "res://test_parity.gd"])
+    expect(res.output).not.toMatch(/SCRIPT ERROR|Parse Error/)
+    expect(res.code, `godot parity script failed:\n${res.output}`).toBe(0)
+    expect(res.output).toContain("ALL_PARITY_TESTS_PASSED")
+  })
 })
 
 // --- Storylets and @auto interrupts: stories built by @river/core from Twee, so the JSON is exactly what `river export` writes. ---
