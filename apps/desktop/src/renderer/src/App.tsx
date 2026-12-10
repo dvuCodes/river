@@ -150,6 +150,7 @@ function ProjectViewHost(props: {
   canvasTheme: CanvasTheme
   onCanvasTheme(t: CanvasTheme): void
   framesTick: number
+  assetsTick: number
   onAgentIntent(i: AgentIntent): void
   onOpenBoard(): void
   imageStatus: ImageGenStatus | null
@@ -184,6 +185,7 @@ function ProjectViewHost(props: {
     canvasTheme,
     onCanvasTheme,
     framesTick,
+    assetsTick,
     onAgentIntent,
     onOpenBoard,
     imageStatus,
@@ -287,6 +289,7 @@ function ProjectViewHost(props: {
         <div className={cx("view-slot", view !== "assets" && "is-hidden")} hidden={view !== "assets"}>
           <AssetsView
             active={view === "assets"}
+            tick={assetsTick}
             board={openBoard}
             imageStatus={imageStatus}
             onOpenSettings={onOpenSettings}
@@ -324,6 +327,7 @@ export function App() {
   const [playStartedNonce, setPlayStartedNonce] = useState<number | null>(null)
   const [storyStale, setStoryStale] = useState(false)
   const [framesTick, setFramesTick] = useState(0)
+  const [assetsTick, setAssetsTick] = useState(0)
   const [storyTick, setStoryTick] = useState<{ rel: string; n: number } | null>(null)
   const [agentCtx, setAgentCtx] = useState<AgentContext>({ mode: "story" })
   const [agentStatus, setAgentStatus] = useState<AgentStatus | null>(null)
@@ -462,7 +466,12 @@ export function App() {
           void window.river.getProject().then(applyProject)
         }
         for (const c of changes) if (c.kind === "story") setStoryTick((t) => ({ rel: c.rel, n: (t?.n ?? 0) + 1 }))
-        if (changes.some((c) => c.kind === "review" || c.kind === "plans" || c.kind === "manifest")) setFramesTick((t) => t + 1)
+        if (changes.some((c) => c.kind === "review" || c.kind === "plans" || c.kind === "manifest" || c.kind === "captures")) {
+          setFramesTick((t) => t + 1)
+        }
+        if (changes.some((c) => c.kind === "assets" || c.kind === "manifest")) {
+          setAssetsTick((t) => t + 1)
+        }
       }),
     [loadStory, applyProject],
   )
@@ -551,6 +560,7 @@ export function App() {
           canvasTheme={canvasTheme}
           onCanvasTheme={chooseCanvasTheme}
           framesTick={framesTick}
+          assetsTick={assetsTick}
           onAgentIntent={onAgentIntent}
           onOpenBoard={() => setView("canvas")}
           imageStatus={imageStatus}

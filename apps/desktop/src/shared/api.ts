@@ -444,7 +444,18 @@ export interface StagedImage {
   fileName: string
 }
 
-export type FsChangeKind = "story" | "state" | "manifest" | "review" | "plans" | "board" | "job"
+export type FsChangeKind =
+  | "story"
+  | "state"
+  | "manifest"
+  | "review"
+  | "plans"
+  | "board"
+  | "job"
+  | "captures"
+  | "assets"
+  | "brief"
+  | "voice"
 export interface FsChange {
   kind: FsChangeKind
   /** Path relative to the project root, forward slashes. */

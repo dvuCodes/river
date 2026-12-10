@@ -184,9 +184,10 @@ export function AssetsView(props: {
   imageStatus: ImageGenStatus | null
   onOpenSettings(): void
   onOpenBoard(): void
+  tick?: number
   active?: boolean
 }) {
-  const { board, imageStatus, onOpenSettings, onOpenBoard, active = true } = props
+  const { board, imageStatus, onOpenSettings, onOpenBoard, tick = 0, active = true } = props
   const [sessions, setSessions] = useState<AssetStudioSessionDTO[]>([])
   const [projectFiles, setProjectFiles] = useState<ProjectAssetFileDTO[]>([])
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
@@ -262,6 +263,7 @@ export function AssetsView(props: {
   const [err, setErr] = useState<string | null>(null)
   const [note, setNote] = useState<string | null>(null)
 
+  const initializedListRef = useRef(false)
   const refreshData = useCallback(async () => {
     try {
       const [list, files] = await Promise.all([
@@ -270,9 +272,12 @@ export function AssetsView(props: {
       ])
       setSessions(list)
       setProjectFiles(files)
+      const isInitial = !initializedListRef.current
+      initializedListRef.current = true
       setActiveSessionId((cur) => {
         if (cur && list.some((s) => s.id === cur)) return cur
-        return cur === null ? (list[0]?.id ?? null) : (list[0]?.id ?? null)
+        if (cur === null && !isInitial) return null
+        return list[0]?.id ?? null
       })
     } catch (e) {
       setErr(errorText(e))
@@ -283,7 +288,7 @@ export function AssetsView(props: {
 
   useEffect(() => {
     void refreshData()
-  }, [refreshData])
+  }, [refreshData, tick])
 
   useSmokeReady("assets", active && !loadingList)
 
@@ -297,17 +302,27 @@ export function AssetsView(props: {
     return activeSession.turns.find((t) => t.id === activeTurnId) ?? activeSession.turns[activeSession.turns.length - 1] ?? null
   }, [activeSession, activeTurnId])
 
+  const prevTurnSvgRef = useRef<{ id: string | null; svg: string | null }>({ id: null, svg: null })
   useEffect(() => {
     if (!activeTurn) {
+      prevTurnSvgRef.current = { id: null, svg: null }
       setSvgDraft(null)
       setExportPath("")
       return
     }
-    setSvgDraft(activeTurn.svg ?? null)
+    const nextSvg = activeTurn.svg ?? null
+    const prev = prevTurnSvgRef.current
+    const turnChanged = prev.id !== activeTurn.id
+    prevTurnSvgRef.current = { id: activeTurn.id, svg: nextSvg }
+    setSvgDraft((cur) => {
+      if (turnChanged) return nextSvg
+      // Follow outside SVG changes unless the user has unsaved edits in the live editor.
+      return cur === prev.svg ? nextSvg : cur
+    })
     const dir = imageStatus?.defaults.targetDir ?? DEFAULT_ASSETS_DIR
     const ext = activeTurn.mimeType === "image/svg+xml" ? ".svg" : activeTurn.mimeType === "image/webp" ? ".webp" : activeTurn.mimeType === "image/jpeg" ? ".jpg" : ".png"
     const slug = (activeSession?.title ?? "asset").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 36) || "asset"
-    setExportPath(activeTurn.exportedPaths?.at(-1) ?? `${dir}/${slug}_t${activeTurn.index}${ext}`)
+    setExportPath((cur) => (turnChanged || !cur ? (activeTurn.exportedPaths?.at(-1) ?? `${dir}/${slug}_t${activeTurn.index}${ext}`) : cur))
   }, [activeTurn, activeSession?.title, imageStatus?.defaults.targetDir])
 
   const isSvgTurn = activeTurn?.mimeType === "image/svg+xml"

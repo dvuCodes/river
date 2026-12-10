@@ -636,7 +636,9 @@ export function registerIpc(windowGetter: () => BrowserWindow | null, opts: { jo
   })
   handle("frames:capture", async (shotId: string) => {
     const p = need()
-    return captureDTO(p, await captureShot(p, shotId, adapterFor(p)))
+    const dto = captureDTO(p, await captureShot(p, shotId, adapterFor(p)))
+    projectWatch?.add(join(p.root, ".river", "captures"))
+    return dto
   })
   // Captures are listed from disk on every frames:get, so there is no capture cache to clear afterwards.
   handle("frames:captureAll", async (): Promise<CaptureDTO[]> => {
@@ -644,7 +646,9 @@ export function registerIpc(windowGetter: () => BrowserWindow | null, opts: { jo
     const adapter = adapterFor(p)
     const ids = p.manifest.shots.map((s) => s.id)
     if (ids.length === 0) throw new Error("river.json has no shots to capture.")
-    return (await captureShots(p, ids, adapter)).map((c) => captureDTO(p, c))
+    const dtos = (await captureShots(p, ids, adapter)).map((c) => captureDTO(p, c))
+    projectWatch?.add(join(p.root, ".river", "captures"))
+    return dtos
   })
   handle("review:add", (target: ReviewThread["target"], text: string) => addThread(need(), target, YOU, text))
   handle("review:reply", (threadId: string, text: string) => reply(need(), threadId, YOU, text))
@@ -920,6 +924,7 @@ export function registerIpc(windowGetter: () => BrowserWindow | null, opts: { jo
       },
       { signal: work.signal() },
     )
+    projectWatch?.add(join(p.root, ".river", "assets"))
     return hydrateStudioSession(p, assets, res.session)
   })
 
@@ -936,6 +941,7 @@ export function registerIpc(windowGetter: () => BrowserWindow | null, opts: { jo
     const p = need()
     const assets = await assetsApi()
     const res = await assets.saveStudioTurnToProject(p.root, sessionId, turnId, exportOpts ?? {})
+    projectWatch?.add(join(p.root, "assets"))
     const session = await hydrateStudioSession(p, assets, await assets.loadAssetSession(p.root, sessionId))
     return { file: res.file, url: `${riverFileUrl(p, res.absPath)}?v=${Date.now()}`, session }
   })
@@ -1072,6 +1078,7 @@ export function registerIpc(windowGetter: () => BrowserWindow | null, opts: { jo
         await mkdir(dirname(item.absPath), { recursive: true })
         await writeFile(item.absPath, item.data)
       }
+      projectWatch?.add(join(p.root, "assets"))
       return { files: planned.map((x) => x.relPath) }
     },
   )
