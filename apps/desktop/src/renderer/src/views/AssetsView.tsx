@@ -46,6 +46,21 @@ import { SpriteStageOverlay } from "../components/SpriteStageOverlay"
 import { SvgLayerEditor } from "../components/SvgLayerEditor"
 import { modelLabel } from "../models"
 import { cx, errorText, shortTime, useSmokeReady } from "../util"
+import {
+  extFromMime,
+  findBundleForFile,
+  formatAssetBytes,
+  formatBundleCountLabel,
+  formatFromMime,
+  groupProjectAssets,
+  inferCategoryFromBucket,
+  projectAssetFileName,
+  reconcileAssetStageSelection,
+  resolveStageAsset,
+  suggestBundleExportPath,
+  type AssetStageSelection,
+  type ProjectAssetBundle,
+} from "./assetStage"
 import "./assets.css"
 
 type PreviewBackdrop = "check-light" | "check-dark" | "game-slate" | "white"
@@ -192,14 +207,18 @@ export function AssetsView(props: {
   const { board, imageStatus, onOpenSettings, onOpenBoard, focus, tick = 0, active = true } = props
   const [sessions, setSessions] = useState<AssetStudioSessionDTO[]>([])
   const [projectFiles, setProjectFiles] = useState<ProjectAssetFileDTO[]>([])
-  const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
-  const [activeTurnId, setActiveTurnId] = useState<string | null>(null)
+  const [stageSelection, setStageSelection] = useState<AssetStageSelection>({ kind: "empty" })
+  const [stageImgDims, setStageImgDims] = useState<{ url: string; w: number; h: number } | null>(null)
+  const [stageImgErrUrl, setStageImgErrUrl] = useState<string | null>(null)
   const [inspectorTab, setInspectorTab] = useState<"controls" | "sprites" | "svg" | "audio">("controls")
   const [loadingList, setLoadingList] = useState(true)
 
-  // Generation controls
   const [prompt, setPrompt] = useState("")
   const [followUp, setFollowUp] = useState("")
+  const [bundleFollowUp, setBundleFollowUp] = useState("")
+  const [sessionExportTargets, setSessionExportTargets] = useState<
+    Record<string, { bundle: ProjectAssetBundle; basePrompt: string }>
+  >({})
   const [category, setCategory] = useState<AssetCategory>("sprite")
   const [format, setFormat] = useState<AssetOutputFormat>("png")
   const [aspectRatio, setAspectRatio] = useState<ImageAspectRatio>(imageStatus?.defaults.aspectRatio ?? "1:1")
@@ -229,31 +248,26 @@ export function AssetsView(props: {
   const [references, setReferences] = useState<string[]>([])
   const [useBrief, setUseBrief] = useState(true)
 
-  // Color & font controls
   const [palette, setPalette] = useState<string[]>([])
   const [newSwatch, setNewSwatch] = useState("#00f5d4")
   const [outlineColor, setOutlineColor] = useState("")
   const [fontFamily, setFontFamily] = useState("")
   const [typographyStyle, setTypographyStyle] = useState("")
 
-  // Adaptive scene effects
   const [lighting, setLighting] = useState<SceneLightingMode>("neutral")
   const [shadows, setShadows] = useState<SceneShadowMode>("none")
   const [reflections, setReflections] = useState<SceneReflectionMode>("none")
   const [surfaceConformance, setSurfaceConformance] = useState(false)
   const [atmosphere, setAtmosphere] = useState("")
 
-  // Stage preview & export state
   const [backdrop, setBackdrop] = useState<PreviewBackdrop>("check-dark")
   const [zoom, setZoom] = useState<ZoomMode>("fit")
   const [pixelCrisp, setPixelCrisp] = useState(true)
   const [exportPath, setExportPath] = useState("")
   const [overwriteExport, setOverwriteExport] = useState(false)
 
-  // Live SVG editor draft
   const [svgDraft, setSvgDraft] = useState<string | null>(null)
 
-  // Sprite slicer & individual sprite selection
   const stageCanvasRef = useRef<HTMLDivElement | null>(null)
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 })
   const [raster, setRaster] = useState<LoadedRaster | null>(null)
@@ -279,7 +293,6 @@ export function AssetsView(props: {
   const [spriteIncludeAtlas, setSpriteIncludeAtlas] = useState(true)
   const [slicingBusy, setSlicingBusy] = useState(false)
 
-  // Status & errors
   const [generating, setGenerating] = useState(false)
   const [savingSvg, setSavingSvg] = useState(false)
   const [exporting, setExporting] = useState(false)
@@ -297,11 +310,7 @@ export function AssetsView(props: {
       setProjectFiles(files)
       const isInitial = !initializedListRef.current
       initializedListRef.current = true
-      setActiveSessionId((cur) => {
-        if (cur && list.some((s) => s.id === cur)) return cur
-        if (cur === null && !isInitial) return null
-        return list[0]?.id ?? null
-      })
+      setStageSelection((cur) => reconcileAssetStageSelection(cur, list, files, isInitial))
     } catch (e) {
       setErr(errorText(e))
     } finally {
@@ -325,8 +334,11 @@ export function AssetsView(props: {
           setSessions(list)
           const newest = list[0]
           if (newest) {
-            setActiveSessionId(newest.id)
-            setActiveTurnId(newest.turns[newest.turns.length - 1]?.id ?? null)
+            setStageSelection({
+              kind: "session",
+              sessionId: newest.id,
+              turnId: newest.turns[newest.turns.length - 1]?.id ?? null,
+            })
           }
         })
         .catch(() => {})
@@ -335,15 +347,25 @@ export function AssetsView(props: {
 
   useSmokeReady("assets", active && !loadingList)
 
-  const activeSession = useMemo(
-    () => sessions.find((s) => s.id === activeSessionId) ?? null,
-    [sessions, activeSessionId],
+  const stageAsset = useMemo(
+    () => resolveStageAsset(stageSelection, sessions, projectFiles),
+    [stageSelection, sessions, projectFiles],
   )
+  const activeSession = stageAsset?.kind === "turn" ? stageAsset.session : null
+  const activeTurn: AssetStudioTurnDTO | null = stageAsset?.kind === "turn" ? stageAsset.turn : null
+  const activeProjectFile: ProjectAssetFileDTO | null = stageAsset?.kind === "project" ? stageAsset.file : null
 
-  const activeTurn: AssetStudioTurnDTO | null = useMemo(() => {
-    if (!activeSession || activeSession.turns.length === 0) return null
-    return activeSession.turns.find((t) => t.id === activeTurnId) ?? activeSession.turns[activeSession.turns.length - 1] ?? null
-  }, [activeSession, activeTurnId])
+  const projectAssetGroups = useMemo(() => groupProjectAssets(projectFiles), [projectFiles])
+  const totalBundleCount = useMemo(
+    () => projectAssetGroups.reduce((sum, g) => sum + g.bundles.length, 0),
+    [projectAssetGroups],
+  )
+  const activeBundleMatch = useMemo(
+    () => (activeProjectFile ? findBundleForFile(projectAssetGroups, activeProjectFile.relPath) : null),
+    [projectAssetGroups, activeProjectFile],
+  )
+  const activeBundle = activeBundleMatch?.bundle ?? null
+  const activeVariant = activeBundleMatch?.variant ?? null
 
   const prevTurnSvgRef = useRef<{ id: string | null; svg: string | null }>({ id: null, svg: null })
   useEffect(() => {
@@ -359,16 +381,27 @@ export function AssetsView(props: {
     prevTurnSvgRef.current = { id: activeTurn.id, svg: nextSvg }
     setSvgDraft((cur) => {
       if (turnChanged) return nextSvg
-      // Follow outside SVG changes unless the user has unsaved edits in the live editor.
-      return cur === prev.svg ? nextSvg : cur
+      const hasUnsavedSvgEdits = cur !== prev.svg
+      return hasUnsavedSvgEdits ? cur : nextSvg
     })
     const dir = imageStatus?.defaults.targetDir ?? DEFAULT_ASSETS_DIR
-    const ext = activeTurn.mimeType === "image/svg+xml" ? ".svg" : activeTurn.mimeType === "image/webp" ? ".webp" : activeTurn.mimeType === "image/jpeg" ? ".jpg" : ".png"
+    const ext = extFromMime(activeTurn.mimeType)
     const slug = (activeSession?.title ?? "asset").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 36) || "asset"
-    setExportPath((cur) => (turnChanged || !cur ? (activeTurn.exportedPaths?.at(-1) ?? `${dir}/${slug}_t${activeTurn.index}${ext}`) : cur))
-  }, [activeTurn, activeSession?.title, imageStatus?.defaults.targetDir])
+    const bundleTarget = activeSession ? sessionExportTargets[activeSession.id] : undefined
+    const suggestedPath = bundleTarget
+      ? suggestBundleExportPath(
+          bundleTarget.bundle,
+          activeTurn.index === 1 ? bundleTarget.basePrompt : activeTurn.prompt,
+          ext,
+        )
+      : `${dir}/${slug}_t${activeTurn.index}${ext}`
+    setExportPath((cur) =>
+      turnChanged || !cur ? (activeTurn.exportedPaths?.at(-1) ?? suggestedPath) : cur,
+    )
+  }, [activeTurn, activeSession?.id, activeSession?.title, imageStatus?.defaults.targetDir, sessionExportTargets])
 
   const isSvgTurn = activeTurn?.mimeType === "image/svg+xml"
+  const isSvgStage = stageAsset?.isSvg ?? false
   const svgDirty = Boolean(isSvgTurn && svgDraft !== null && activeTurn?.svg !== undefined && svgDraft !== activeTurn.svg)
 
   useEffect(() => {
@@ -381,9 +414,8 @@ export function AssetsView(props: {
     return () => ro.disconnect()
   }, [])
 
-  // Load raster RGBA pixels and auto-detect individual sprites whenever the active raster turn changes.
   useEffect(() => {
-    if (!activeTurn || activeTurn.mimeType === "image/svg+xml") {
+    if (!stageAsset || stageAsset.isSvg) {
       setRaster(null)
       setSprites([])
       setSelectedSpriteIds(new Set())
@@ -395,7 +427,7 @@ export function AssetsView(props: {
     let cancelled = false
     const dir = imageStatus?.defaults.targetDir ?? DEFAULT_ASSETS_DIR
     const slug =
-      (activeSession?.title ?? "sprites")
+      stageAsset.stem
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, "-")
         .replace(/^-+|-+$/g, "")
@@ -408,7 +440,7 @@ export function AssetsView(props: {
     setIsolateSelected(false)
     setDrawSpriteMode(false)
 
-    void loadRasterImage(activeTurn.url)
+    void loadRasterImage(stageAsset.url)
       .then((loaded) => {
         if (cancelled) return
         setRaster(loaded)
@@ -425,7 +457,6 @@ export function AssetsView(props: {
         const detected = detectSpritesFromRgba(loaded.rgba, loaded.width, loaded.height, nextAuto)
         setSprites(detected)
         setSelectedSpriteIds(new Set(detected.map((s) => s.id)))
-        // Auto-reveal interactive boxes when a sheet contains 2+ individual sprites.
         setShowSpriteOverlay(detected.length >= 2)
       })
       .catch(() => {
@@ -439,7 +470,7 @@ export function AssetsView(props: {
     return () => {
       cancelled = true
     }
-  }, [activeTurn?.id, activeTurn?.url, activeTurn?.mimeType, activeSession?.title, imageStatus?.defaults.targetDir])
+  }, [stageAsset?.key, stageAsset?.url, stageAsset?.isSvg, stageAsset?.stem, imageStatus?.defaults.targetDir])
 
   const runSpriteDetection = useCallback(
     (
@@ -542,7 +573,8 @@ export function AssetsView(props: {
         namedChosen.push({ ...sp, name })
       }
       if (spriteIncludeAtlas) {
-        const atlasText = buildSpriteAtlasJson(activeTurn?.file ?? "sheet.png", raster.width, raster.height, namedChosen)
+        const sourceImage = activeTurn?.file ?? (activeProjectFile ? projectAssetFileName(activeProjectFile.relPath) : "sheet.png")
+        const atlasText = buildSpriteAtlasJson(sourceImage, raster.width, raster.height, namedChosen)
         files.push({ relPath: `${dir}/atlas.json`, bytes: new TextEncoder().encode(atlasText) })
       }
       const res = await window.river.assetStudioSaveFiles(files, { overwrite: overwriteExport })
@@ -566,7 +598,7 @@ export function AssetsView(props: {
     setSlicingBusy(true)
     try {
       const packed = await packUniformStripToPngBytes(raster.img, chosen, 2)
-      const slug = sanitizeSpriteName(activeSession?.title ?? "strip", "strip")
+      const slug = sanitizeSpriteName(stageAsset?.stem ?? "strip", "strip")
       const relPath = `${dir}/${slug}_strip_${chosen.length}f.png`
       await window.river.assetStudioSaveFiles([{ relPath, bytes: packed.bytes }], { overwrite: overwriteExport })
       setProjectFiles(await window.river.assetStudioProjectFiles())
@@ -579,17 +611,18 @@ export function AssetsView(props: {
   }
 
   const exportGodotSpriteFrames = async (fps: number) => {
-    if (!raster || !activeSession || !activeTurn || slicingBusy) return
+    if (!raster || !stageAsset || slicingBusy) return
     const chosen = sprites.filter((s) => selectedSpriteIds.has(s.id))
     if (chosen.length === 0) return
     setErr(null)
     setNote(null)
     setSlicingBusy(true)
     try {
-      let textureRelPath = activeTurn.exportedPaths?.at(-1)
-      if (!textureRelPath) {
+      let textureRelPath = activeProjectFile?.relPath ?? activeTurn?.exportedPaths?.at(-1)
+      const title = stageAsset.stem || "default"
+      if (!textureRelPath && activeSession && activeTurn) {
         const dir = spriteExportDir.trim().replace(/\\/g, "/").replace(/\/+$/, "") || (imageStatus?.defaults.targetDir ?? DEFAULT_ASSETS_DIR)
-        const slug = sanitizeSpriteName(activeSession.title || "spritesheet", "spritesheet")
+        const slug = sanitizeSpriteName(title, "spritesheet")
         const exported = await window.river.assetStudioExport(activeSession.id, activeTurn.id, {
           outFile: `${dir}/${slug}_sheet.png`,
           overwrite: true,
@@ -597,10 +630,11 @@ export function AssetsView(props: {
         textureRelPath = exported.file
         setSessions((prev) => prev.map((s) => (s.id === exported.session.id ? exported.session : s)))
       }
+      if (!textureRelPath) return
       const res = await window.river.exportSpriteFrames({
         textureRelPath,
         sprites: chosen,
-        animationName: sanitizeSpriteName(activeSession.title || "default", "default"),
+        animationName: sanitizeSpriteName(title, "default"),
         fps,
         loop: true,
         overwrite: overwriteExport,
@@ -649,7 +683,7 @@ export function AssetsView(props: {
       const relPath = `${dir}/${name}.png`
       const bytes = await cropSpriteToPngBytes(raster.img, target)
       await window.river.assetStudioSaveFiles([{ relPath, bytes }], { overwrite: true })
-      await window.river.assetStudioPinFile(board, relPath, `${activeSession?.title ?? "Sprite"} — ${target.name}`)
+      await window.river.assetStudioPinFile(board, relPath, `${stageAsset?.stem ?? "Sprite"} — ${target.name}`)
       setProjectFiles(await window.river.assetStudioProjectFiles())
       setNote(`Pinned individual sprite "${target.name}" to "${board}" storyboard.`)
       onOpenBoard()
@@ -687,19 +721,38 @@ export function AssetsView(props: {
   }
 
   const selectSession = (s: AssetStudioSessionDTO) => {
-    setActiveSessionId(s.id)
     const latest = s.turns[s.turns.length - 1] ?? null
-    setActiveTurnId(latest?.id ?? null)
+    setStageSelection({ kind: "session", sessionId: s.id, turnId: latest?.id ?? null })
+    setStageImgErrUrl(null)
     if (latest) syncControlsFromTurn(latest)
     setInspectorTab(latest?.mimeType === "image/svg+xml" ? "svg" : "controls")
     setErr(null)
     setNote(null)
   }
 
-  const startFresh = () => {
-    setActiveSessionId(null)
-    setActiveTurnId(null)
+  const selectProjectAsset = (f: ProjectAssetFileDTO) => {
+    const nextMatch = findBundleForFile(projectAssetGroups, f.relPath)
+    if (nextMatch?.bundle.id !== activeBundle?.id) {
+      setBundleFollowUp("")
+    }
+    setStageSelection({
+      kind: "project",
+      relPath: f.relPath,
+      ...(nextMatch ? { bundleId: nextMatch.bundle.id } : {}),
+    })
     setSvgDraft(null)
+    setStageImgErrUrl(null)
+    if (inspectorTab === "svg") {
+      setInspectorTab("controls")
+    }
+    setErr(null)
+    setNote(null)
+  }
+
+  const startFresh = () => {
+    setStageSelection({ kind: "empty" })
+    setSvgDraft(null)
+    setStageImgErrUrl(null)
     setInspectorTab("controls")
     setErr(null)
     setNote(null)
@@ -761,9 +814,9 @@ export function AssetsView(props: {
 
   const upsertSession = (updated: AssetStudioSessionDTO) => {
     setSessions((prev) => [updated, ...prev.filter((s) => s.id !== updated.id)])
-    setActiveSessionId(updated.id)
     const latest = updated.turns[updated.turns.length - 1] ?? null
-    setActiveTurnId(latest?.id ?? null)
+    setStageSelection({ kind: "session", sessionId: updated.id, turnId: latest?.id ?? null })
+    setStageImgErrUrl(null)
     if (latest?.mimeType === "image/svg+xml") setInspectorTab("svg")
   }
 
@@ -796,6 +849,50 @@ export function AssetsView(props: {
       setFollowUp("")
       const latest = updated.turns[updated.turns.length - 1]
       setNote(`Applied consistent follow-up edit (Turn ${latest?.index ?? updated.turns.length}).`)
+    } catch (e) {
+      setErr(errorText(e))
+    } finally {
+      setGenerating(false)
+    }
+  }
+
+  const iterateOnProjectAsset = async () => {
+    const trimmed = bundleFollowUp.trim()
+    if (!activeProjectFile || !activeBundle || !trimmed || generating) return
+    setErr(null)
+    setNote(null)
+    setGenerating(true)
+    try {
+      const inferredCategory = inferCategoryFromBucket(activeBundle.categoryKey)
+      const targetFormat = formatFromMime(activeProjectFile.mimeType)
+      const isSvgProject = targetFormat === "svg"
+      const targetBackground: ImageBackground =
+        targetFormat === "jpeg" || inferredCategory === "backdrop" ? "opaque" : "transparent"
+      const mergedRefs = isSvgProject
+        ? references
+        : [activeProjectFile.relPath, ...references.filter((r) => r !== activeProjectFile.relPath)].slice(0, 4)
+      const promptText = isSvgProject ? `${activeBundle.name}: ${trimmed}` : trimmed
+      const base = buildInput(promptText)
+      const input: StudioGenerateInput = {
+        ...base,
+        format: targetFormat,
+        svgLayers: isSvgProject,
+        background: targetBackground,
+        title: `${activeBundle.name} — ${trimmed.slice(0, 32)}`,
+        ...(inferredCategory ? { category: inferredCategory } : {}),
+        ...(mergedRefs.length > 0 ? { references: mergedRefs } : {}),
+      }
+      const updated = await window.river.assetStudioGenerate(input)
+      const latest = updated.turns[updated.turns.length - 1]
+      setSessionExportTargets((prev) => ({
+        ...prev,
+        [updated.id]: { bundle: activeBundle, basePrompt: trimmed },
+      }))
+      upsertSession(updated)
+      setBundleFollowUp("")
+      setNote(
+        `Generated "${activeBundle.name}" iteration with ${modelLabel(latest?.model ?? "gemini-nano-banana-3")}. Export path targets this bundle.`,
+      )
     } catch (e) {
       setErr(errorText(e))
     } finally {
@@ -863,16 +960,39 @@ export function AssetsView(props: {
     }
   }
 
+  const pinProjectAssetToCanvas = async () => {
+    if (!activeProjectFile || exporting) return
+    setErr(null)
+    setNote(null)
+    setExporting(true)
+    try {
+      await window.river.assetStudioPinFile(board, activeProjectFile.relPath, stageAsset?.stem)
+      setNote(`Pinned ${activeProjectFile.relPath} to "${board}" storyboard.`)
+      onOpenBoard()
+    } catch (e) {
+      setErr(errorText(e))
+    } finally {
+      setExporting(false)
+    }
+  }
+
   const deleteSession = async (id: string) => {
     try {
       await window.river.assetStudioDelete(id)
-      setSessions((prev) => {
-        const next = prev.filter((s) => s.id !== id)
-        if (activeSessionId === id) {
-          setActiveSessionId(next[0]?.id ?? null)
-          setActiveTurnId(next[0]?.turns.at(-1)?.id ?? null)
-        }
-        return next
+      const next = sessions.filter((s) => s.id !== id)
+      setSessions(next)
+      setSessionExportTargets((prev) => {
+        if (!(id in prev)) return prev
+        const copy = { ...prev }
+        delete copy[id]
+        return copy
+      })
+      setStageSelection((cur) => {
+        if (cur.kind !== "session" || cur.sessionId !== id) return cur
+        const fallback = next[0]
+        return fallback
+          ? { kind: "session", sessionId: fallback.id, turnId: fallback.turns.at(-1)?.id ?? null }
+          : { kind: "empty" }
       })
     } catch (e) {
       setErr(errorText(e))
@@ -893,6 +1013,14 @@ export function AssetsView(props: {
       setNote("SVG files cannot be sent as raster reference inputs; attach PNG, JPEG, or WebP.")
       return
     }
+    if (references.includes(relPath)) {
+      setNote(`Already attached ${relPath} as reference image.`)
+      return
+    }
+    if (references.length >= 4) {
+      setNote("Maximum of 4 reference images reached. Remove one to attach another.")
+      return
+    }
     setReferences((prev) => (prev.includes(relPath) ? prev : [...prev, relPath].slice(0, 4)))
     setNote(`Attached ${relPath} as reference image.`)
   }
@@ -906,9 +1034,13 @@ export function AssetsView(props: {
   const missingKey = imageStatus !== null && !imageStatus.hasKey
   const zoomScale = zoom === "fit" ? undefined : Number(zoom)
 
+  const matchedImgDims = stageImgDims && stageImgDims.url === stageAsset?.url ? stageImgDims : null
+  const stageWidth = raster?.width ?? activeTurn?.width ?? matchedImgDims?.w ?? 0
+  const stageHeight = raster?.height ?? activeTurn?.height ?? matchedImgDims?.h ?? 0
+
   const fittedStageBox = useMemo(() => {
-    const imgW = isolatedSprite ? isolatedSprite.rect.w : (raster?.width ?? activeTurn?.width ?? 0)
-    const imgH = isolatedSprite ? isolatedSprite.rect.h : (raster?.height ?? activeTurn?.height ?? 0)
+    const imgW = isolatedSprite ? isolatedSprite.rect.w : stageWidth
+    const imgH = isolatedSprite ? isolatedSprite.rect.h : stageHeight
     if (imgW <= 0 || imgH <= 0) return undefined
     if (zoomScale) {
       return { width: Math.round(imgW * zoomScale), height: Math.round(imgH * zoomScale) }
@@ -921,11 +1053,10 @@ export function AssetsView(props: {
       width: Math.max(1, Math.floor(imgW * scale)),
       height: Math.max(1, Math.floor(imgH * scale)),
     }
-  }, [isolatedSprite, raster?.width, raster?.height, activeTurn?.width, activeTurn?.height, zoomScale, stageSize.w, stageSize.h])
+  }, [isolatedSprite, stageWidth, stageHeight, zoomScale, stageSize.w, stageSize.h])
 
   return (
     <div className="view assets-view">
-      {/* Left rail: sessions & saved project assets */}
       <aside className="assets-rail">
         <div className="assets-rail-head">
           <h2>Asset Studio</h2>
@@ -983,38 +1114,77 @@ export function AssetsView(props: {
           </div>
 
           <div className="assets-rail-group">
-            <span className="rail-label">Project Assets ({projectFiles.length})</span>
+            <span className="rail-label">
+              Project Assets ({totalBundleCount}
+              {totalBundleCount !== projectFiles.length ? ` · ${projectFiles.length} files` : ""})
+            </span>
             {projectFiles.length === 0 ? (
-              <p className="studio-hint">Saved assets in <span className="mono">assets/</span> appear here so you can reuse them as style references.</p>
+              <p className="studio-hint">Saved assets in <span className="mono">assets/</span> appear here so you can inspect, slice, or reuse them as style references.</p>
             ) : (
-              <ul className="project-asset-list">
-                {projectFiles.slice(0, 40).map((f) => (
-                  <li key={f.relPath} className="project-asset-row">
-                    <span className="project-asset-thumb asset-checkerboard">
-                      <img src={f.url} alt={f.relPath} />
-                    </span>
-                    <span className="project-asset-path mono" title={f.relPath}>
-                      {f.relPath}
-                    </span>
-                    {f.mimeType !== "image/svg+xml" && (
-                      <button
-                        type="button"
-                        className="btn-tiny"
-                        title="Attach as style reference"
-                        onClick={() => attachProjectRef(f.relPath)}
-                      >
-                        + Ref
-                      </button>
+              <div className="project-cat-stack">
+                {projectAssetGroups.map((group) => (
+                  <div key={group.key} className="project-cat-group">
+                    {projectAssetGroups.length > 1 && (
+                      <div className="project-cat-head">
+                        <span>{group.label} ({group.bundles.length})</span>
+                      </div>
                     )}
-                  </li>
+                    <ul className="project-asset-list">
+                      {group.bundles.map((bundle) => {
+                        const isSelected = activeBundle?.id === bundle.id
+                        const refTarget = isSelected && activeProjectFile ? activeProjectFile : bundle.cover.file
+                        const subtitle =
+                          bundle.items.length > 1
+                            ? formatBundleCountLabel(bundle)
+                            : bundle.cover.label !== "Base"
+                              ? `${bundle.cover.label} · ${bundle.categoryLabel}`
+                              : bundle.dir || bundle.categoryLabel
+                        return (
+                          <li key={bundle.id} className={cx("project-asset-row", isSelected && "is-on")}>
+                            <button
+                              type="button"
+                              className="project-asset-btn"
+                              title={`${bundle.name} (${bundle.items.map((item) => item.file.relPath).join(", ")})`}
+                              aria-pressed={isSelected}
+                              onClick={() => {
+                                if (isSelected) return
+                                selectProjectAsset(bundle.cover.file)
+                              }}
+                            >
+                              <span className="project-asset-thumb asset-checkerboard">
+                                <img src={bundle.cover.file.url} alt={bundle.name} />
+                              </span>
+                              <span className="project-asset-info">
+                                <span className="project-asset-name">{bundle.name}</span>
+                                <span className="project-asset-sub">{subtitle}</span>
+                              </span>
+                              {bundle.items.length > 1 && (
+                                <span className="project-bundle-count">{bundle.items.length}</span>
+                              )}
+                            </button>
+                            {refTarget.mimeType !== "image/svg+xml" && (
+                              <button
+                                type="button"
+                                className="btn-tiny"
+                                disabled={references.includes(refTarget.relPath) || references.length >= 4}
+                                title={`Attach ${refTarget.relPath} as style reference`}
+                                onClick={() => attachProjectRef(refTarget.relPath)}
+                              >
+                                + Ref
+                              </button>
+                            )}
+                          </li>
+                        )
+                      })}
+                    </ul>
+                  </div>
                 ))}
-              </ul>
+              </div>
             )}
           </div>
         </div>
       </aside>
 
-      {/* Center stage: preview, turn history, multi-turn edit bar, export */}
       <main className="assets-stage">
         <header className="stage-bar">
           <div className="stage-controls">
@@ -1053,7 +1223,7 @@ export function AssetsView(props: {
               <input type="checkbox" checked={pixelCrisp} onChange={(e) => setPixelCrisp(e.target.checked)} />
               <span>Pixel crisp</span>
             </label>
-            {activeTurn && !isSvgTurn && (
+            {stageAsset && !isSvgStage && (
               <button
                 type="button"
                 className={cx("btn-tiny stage-slice-btn", (showSpriteOverlay || inspectorTab === "sprites") && "is-active")}
@@ -1076,7 +1246,7 @@ export function AssetsView(props: {
               </button>
             )}
           </div>
-          {activeTurn && (
+          {activeTurn ? (
             <div className="stage-badges">
               <span className="chip">{activeTurn.format.toUpperCase()}{activeTurn.hasAlpha ? " · Alpha" : ""}</span>
               <span className="chip mono">{activeTurn.width}×{activeTurn.height}</span>
@@ -1087,7 +1257,21 @@ export function AssetsView(props: {
                 </span>
               )}
             </div>
-          )}
+          ) : activeProjectFile && stageAsset ? (
+            <div className="stage-badges">
+              {activeBundle && (
+                <span className="chip">
+                  {activeBundle.name}
+                  {activeBundle.items.length > 1 && activeVariant ? ` · ${activeVariant.label}` : ""}
+                </span>
+              )}
+              <span className="chip">{stageAsset.formatLabel}</span>
+              {stageWidth > 0 && stageHeight > 0 && (
+                <span className="chip mono">{stageWidth}×{stageHeight}</span>
+              )}
+              <span className="chip mono">{formatAssetBytes(activeProjectFile.sizeBytes)}</span>
+            </div>
+          ) : null}
         </header>
 
         <div ref={stageCanvasRef} className={cx("stage-canvas", `bg-${backdrop}`, pixelCrisp && "is-pixelated")}>
@@ -1099,7 +1283,7 @@ export function AssetsView(props: {
               </div>
             </div>
           )}
-          {!activeTurn ? (
+          {!stageAsset ? (
             <div className="studio-welcome">
               <h3>Generate game sprites, sheets, tilesets &amp; editable SVG layers</h3>
               <p>
@@ -1125,17 +1309,32 @@ export function AssetsView(props: {
           ) : isSvgTurn && svgDraft ? (
             <div
               className="stage-svg-host"
-              style={zoomScale ? { width: activeTurn.width * zoomScale, height: activeTurn.height * zoomScale } : undefined}
+              style={zoomScale && activeTurn ? { width: activeTurn.width * zoomScale, height: activeTurn.height * zoomScale } : undefined}
               dangerouslySetInnerHTML={{ __html: svgDraft }}
             />
           ) : isolatedSprite ? (
             <div className="stage-img-wrap" style={fittedStageBox}>
               <img className="stage-img is-fill" src={isolatedSprite.url} alt={isolatedSprite.rect.name} />
             </div>
+          ) : stageImgErrUrl === stageAsset.url ? (
+            <div className="stage-busy-card">
+              <strong>Unable to load asset preview</strong>
+              <span className="mono">{stageAsset.label}</span>
+            </div>
           ) : (
             <div className="stage-img-wrap" style={fittedStageBox}>
-              <img className="stage-img is-fill" src={activeTurn.url} alt={activeTurn.prompt} />
-              {showSpriteOverlay && raster && (
+              <img
+                className={cx("stage-img", fittedStageBox && "is-fill")}
+                src={stageAsset.url}
+                alt={stageAsset.label}
+                onLoad={(e) => {
+                  const w = e.currentTarget.naturalWidth || Math.round(e.currentTarget.clientWidth)
+                  const h = e.currentTarget.naturalHeight || Math.round(e.currentTarget.clientHeight)
+                  if (w > 0 && h > 0) setStageImgDims({ url: stageAsset.url, w, h })
+                }}
+                onError={() => setStageImgErrUrl(stageAsset.url)}
+              />
+              {showSpriteOverlay && raster && !isSvgStage && (
                 <SpriteStageOverlay
                   imageWidth={raster.width}
                   imageHeight={raster.height}
@@ -1154,8 +1353,7 @@ export function AssetsView(props: {
           )}
         </div>
 
-        {/* Multi-turn filmstrip + follow-up consistency edit bar + export */}
-        {activeSession && activeTurn && (
+        {activeSession && activeTurn ? (
           <div className="stage-footer">
             <div className="turn-strip">
               {activeSession.turns.map((t) => (
@@ -1164,7 +1362,8 @@ export function AssetsView(props: {
                   type="button"
                   className={cx("turn-pill", t.id === activeTurn.id && "is-on")}
                   onClick={() => {
-                    setActiveTurnId(t.id)
+                    setStageSelection({ kind: "session", sessionId: activeSession.id, turnId: t.id })
+                    setStageImgErrUrl(null)
                     syncControlsFromTurn(t)
                     if (t.mimeType === "image/svg+xml") setInspectorTab("svg")
                   }}
@@ -1220,10 +1419,88 @@ export function AssetsView(props: {
               </button>
             </div>
           </div>
-        )}
+        ) : activeProjectFile && activeBundle && activeVariant ? (
+          <div className="stage-footer">
+            <div className="project-asset-bar">
+              <div className="project-bundle-head">
+                <strong>{activeBundle.name}</strong>
+                <span className="project-bundle-meta">· {formatBundleCountLabel(activeBundle)}</span>
+                <span className="project-asset-bar-path mono" title={activeProjectFile.relPath}>
+                  {activeProjectFile.relPath}
+                </span>
+              </div>
+              <div className="project-asset-bar-actions">
+                {activeProjectFile.mimeType !== "image/svg+xml" && (
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={references.includes(activeProjectFile.relPath) || references.length >= 4}
+                    onClick={() => attachProjectRef(activeProjectFile.relPath)}
+                  >
+                    {references.includes(activeProjectFile.relPath) ? "Attached as Ref" : "+ Use as Reference"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={exporting}
+                  onClick={() => void pinProjectAssetToCanvas()}
+                >
+                  {exporting ? "Pinning…" : "Pin to Canvas"}
+                </button>
+              </div>
+            </div>
+
+            <div className="turn-strip">
+              {activeBundle.items.map((v) => {
+                const isCurrent = v.file.relPath === activeProjectFile.relPath
+                return (
+                  <button
+                    key={v.file.relPath}
+                    type="button"
+                    className={cx("turn-pill", isCurrent && "is-on")}
+                    title={v.file.relPath}
+                    aria-pressed={isCurrent}
+                    onClick={() => selectProjectAsset(v.file)}
+                  >
+                    <span className="turn-thumb asset-checkerboard">
+                      <img src={v.file.url} alt={`${activeBundle.name} ${v.label}`} />
+                    </span>
+                    <span className="turn-meta">
+                      <b>{v.label}</b>
+                      <span className="mono">{projectAssetFileName(v.file.relPath)}</span>
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+
+            <form
+              className="followup-bar"
+              onSubmit={(e) => {
+                e.preventDefault()
+                void iterateOnProjectAsset()
+              }}
+            >
+              <input
+                type="text"
+                value={bundleFollowUp}
+                disabled={generating || missingKey}
+                onChange={(e) => setBundleFollowUp(e.target.value)}
+                placeholder={`Iterate on ${activeBundle.name} from "${activeVariant.label}" (e.g. "create jump animation", "add glowing trim")…`}
+              />
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={generating || missingKey || !bundleFollowUp.trim()}
+              >
+                {generating ? "Iterating…" : "✦ Iterate"}
+              </button>
+            </form>
+          </div>
+        ) : null}
       </main>
 
-      {/* Right inspector: Nano Banana 3 Controls, Sprite Slicer, Live SVG & Audio Studio */}
       <aside className="assets-inspector">
         <div className="inspector-tabs">
           <button
@@ -1238,10 +1515,10 @@ export function AssetsView(props: {
             className={cx("tab-btn", inspectorTab === "sprites" && "is-on")}
             onClick={() => {
               setInspectorTab("sprites")
-              if (!isSvgTurn && raster) setShowSpriteOverlay(true)
+              if (!isSvgStage && raster) setShowSpriteOverlay(true)
             }}
           >
-            Sprites{!isSvgTurn && sprites.length > 0 ? ` (${sprites.length})` : ""}
+            Sprites{!isSvgStage && sprites.length > 0 ? ` (${sprites.length})` : ""}
           </button>
           <button
             type="button"
@@ -1278,7 +1555,7 @@ export function AssetsView(props: {
             <AudioStudioPanel tick={tick} />
           ) : inspectorTab === "sprites" ? (
             <SpriteSlicerPanel
-              raster={isSvgTurn ? null : raster}
+              raster={isSvgStage ? null : raster}
               sprites={sprites}
               selectedIds={selectedSpriteIds}
               showOverlay={showSpriteOverlay}
