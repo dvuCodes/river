@@ -489,7 +489,7 @@ export interface RiverApi {
   playStart(rel: string, from?: string): Promise<PlaySnapshot>
   playChoose(sessionId: string, index: number): Promise<PlaySnapshot>
   playUndo(sessionId: string): Promise<PlaySnapshot>
-  playSetVar(sessionId: string, name: string, value: number | string | boolean): Promise<PlaySnapshot>
+  playSetVar(sessionId: string, name: string, value: number | string | boolean | string[]): Promise<PlaySnapshot>
   /** Start an interrupt passage (by name) from the current passage. */
   playInterrupt(sessionId: string, name: string): Promise<PlaySnapshot>
   /** Draw one open storylet from the deck. */

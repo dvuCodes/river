@@ -126,6 +126,20 @@ func initial_state() -> Dictionary:
 						result[var_name] = str((vals_v as Array)[0])
 					else:
 						result[var_name] = ""
+			"string":
+				if has_initial:
+					result[var_name] = str(decl["initial"])
+				else:
+					result[var_name] = ""
+			"set":
+				var items: Array[String] = []
+				if has_initial and decl["initial"] is Array:
+					for item_v: Variant in (decl["initial"] as Array):
+						var s_item: String = str(item_v)
+						if not items.has(s_item):
+							items.append(s_item)
+					items.sort()
+				result[var_name] = items
 	return result
 
 

@@ -1,10 +1,13 @@
 @tool
 extends EditorPlugin
 
+const AUTOLOAD_NAME: String = "RiverBridge"
+const AUTOLOAD_PATH: String = "res://addons/river/river_bridge.gd"
 
-func _enter_tree() -> void:
-	pass
+
+func _enable_plugin() -> void:
+	add_autoload_singleton(AUTOLOAD_NAME, AUTOLOAD_PATH)
 
 
-func _exit_tree() -> void:
-	pass
+func _disable_plugin() -> void:
+	remove_autoload_singleton(AUTOLOAD_NAME)

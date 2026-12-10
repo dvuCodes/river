@@ -6,7 +6,7 @@
 import { createPlaytest } from "../play/playtest"
 import { onceKey } from "../story/choice"
 import { choiceTarget, contentPassages, createStoryIndex } from "../story/model"
-import type { StateSchema, Story, VarDecl } from "../story/types"
+import type { StateSchema, StateValue, Story, VarDecl } from "../story/types"
 
 export interface SimulationOptions {
   /** Games to play. Default 200. */
@@ -27,7 +27,8 @@ export interface SimulationOptions {
 
 export type SimulatedVar =
   | { type: "number" | "int"; min: number; max: number; avg: number }
-  | { type: "bool" | "enum"; counts: Record<string, number> }
+  | { type: "bool" | "enum" | "string"; counts: Record<string, number> }
+  | { type: "set"; itemCounts: Record<string, number>; avgSize: number }
 
 export interface SimulationReport {
   runs: number
@@ -67,12 +68,16 @@ function clampProbability(value: number | undefined, fallback: number): number {
   return Math.max(0, Math.min(1, value))
 }
 
-function sampleEngineVar(decl: VarDecl, rng: () => number): number | string | boolean {
+function sampleEngineVar(decl: VarDecl, rng: () => number): StateValue {
   switch (decl.type) {
     case "bool":
       return rng() < 0.5
     case "enum":
       return decl.values[Math.floor(rng() * decl.values.length)]!
+    case "string":
+      return decl.initial ?? ""
+    case "set":
+      return [...new Set(decl.initial ?? [])].sort()
     case "int": {
       const lo = decl.min ?? (decl.max !== undefined ? Math.min(decl.max, decl.initial ?? decl.max) - 100 : (decl.initial ?? 0) - 100)
       const hi = decl.max ?? Math.max(lo, decl.initial ?? lo) + 100
@@ -113,7 +118,7 @@ export function simulateStory(story: Story, schema: StateSchema, opts?: Simulati
   const stepCounts: number[] = []
   const visitedRuns = new Map<string, number>()
   const taken = new Set<string>()
-  const finals: Record<string, (number | string | boolean)[]> = {}
+  const finals: Record<string, StateValue[]> = {}
   for (const v of Object.keys(schema)) finals[v] = []
 
   for (let run = 0; run < runs; run++) {
@@ -217,6 +222,15 @@ export function simulateStory(story: Story, schema: StateSchema, opts?: Simulati
     if (decl.type === "number" || decl.type === "int") {
       const nums = values.filter((x): x is number => typeof x === "number")
       finalState[v] = { type: decl.type, ...minMaxAvg(nums) }
+    } else if (decl.type === "set") {
+      const itemCounts: Record<string, number> = {}
+      let totalSize = 0
+      for (const x of values) {
+        if (!Array.isArray(x)) continue
+        totalSize += x.length
+        for (const item of x) itemCounts[item] = (itemCounts[item] ?? 0) + 1
+      }
+      finalState[v] = { type: "set", itemCounts, avgSize: values.length === 0 ? 0 : totalSize / values.length }
     } else {
       const counts: Record<string, number> = {}
       for (const x of values) counts[String(x)] = (counts[String(x)] ?? 0) + 1
@@ -259,6 +273,7 @@ export function formatSimulationReport(report: SimulationReport): string[] {
     lines.push("final state:")
     for (const [v, s] of vars) {
       if ("avg" in s) lines.push(`  ${v}: min ${num(s.min)}, avg ${num(s.avg)}, max ${num(s.max)}`)
+      else if ("itemCounts" in s) lines.push(`  ${v}: avg ${num(s.avgSize)} items (${Object.entries(s.itemCounts).map(([k, n]) => `${k} ${n}`).join(", ") || "empty"})`)
       else lines.push(`  ${v}: ${Object.entries(s.counts).map(([k, n]) => `${k} ${n}`).join(", ") || "-"}`)
     }
   }

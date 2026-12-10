@@ -15,6 +15,12 @@ function checkCond(cond: Cond, schema: StateSchema): { code: string; message: st
     if (c.kind === "not") return walk(c.term)
     // Visit counts are not state variables; lint checks their passage ids apart (unknown-passage).
     if (c.kind === "visit") return
+    if (c.kind === "has") {
+      const decl = schema[c.variable]
+      if (!decl) out.push({ code: "unknown-var", message: `unknown variable "${c.variable}"` })
+      else if (decl.type !== "set") out.push({ code: "type-mismatch", message: `${c.variable} is a ${decl.type}; has() needs a set` })
+      return
+    }
     const decl = schema[c.variable]
     if (!decl) {
       out.push({ code: "unknown-var", message: `unknown variable "${c.variable}"` })
@@ -25,7 +31,9 @@ function checkCond(cond: Cond, schema: StateSchema): { code: string; message: st
     switch (decl.type) {
       case "number":
       case "int":
-        if (typeof v !== "number") out.push({ code: "type-mismatch", message: `${c.variable} is a ${decl.type}, compared with ${JSON.stringify(v)}` })
+        if (typeof v === "number") break
+        if (typeof v === "string" && schema[v] && (schema[v]!.type === "number" || schema[v]!.type === "int")) break
+        out.push({ code: "type-mismatch", message: `${c.variable} is a ${decl.type}, compared with ${JSON.stringify(v)}` })
         break
       case "bool":
         if (typeof v !== "boolean") out.push({ code: "type-mismatch", message: `${c.variable} is a bool, compared with ${JSON.stringify(v)}` })
@@ -35,6 +43,13 @@ function checkCond(cond: Cond, schema: StateSchema): { code: string; message: st
         if (typeof v !== "string") out.push({ code: "type-mismatch", message: `${c.variable} is an enum, compared with ${JSON.stringify(v)}` })
         else if (!decl.values.includes(v)) out.push({ code: "type-mismatch", message: `${c.variable} has no value "${v}" (values: ${decl.values.join(", ")})` })
         if (ordering) out.push({ code: "type-mismatch", message: `${c.variable} is an enum; "${c.op}" needs a number` })
+        break
+      case "string":
+        if (typeof v !== "string") out.push({ code: "type-mismatch", message: `${c.variable} is a string, compared with ${JSON.stringify(v)}` })
+        else if (ordering) out.push({ code: "type-mismatch", message: `${c.variable} is a string; "${c.op}" needs a number` })
+        break
+      case "set":
+        out.push({ code: "type-mismatch", message: `${c.variable} is a set; use has(${c.variable}, "item")` })
         break
     }
   }
@@ -51,6 +66,16 @@ function checkEffects(effects: Effect[], schema: StateSchema): { code: string; m
       continue
     }
     const v = e.amount
+    if (decl.type === "set") {
+      if ((e.op !== "add" && e.op !== "remove") || typeof v !== "string") {
+        out.push({ code: "type-mismatch", message: `${e.variable} is a set; use "+=" or "-=" with a quoted string` })
+      }
+      continue
+    }
+    if (e.op === "remove") {
+      out.push({ code: "type-mismatch", message: `${e.variable} is a ${decl.type}; "-=" with a string needs a set` })
+      continue
+    }
     if (e.op !== "set" && decl.type !== "number" && decl.type !== "int") {
       out.push({ code: "type-mismatch", message: `${e.variable} is a ${decl.type}; "+=", "-=", "*=" and "/=" need a number` })
       continue
@@ -69,6 +94,9 @@ function checkEffects(effects: Effect[], schema: StateSchema): { code: string; m
         if (typeof v !== "string" || !decl.values.includes(v)) {
           out.push({ code: "type-mismatch", message: `${e.variable} has no value ${JSON.stringify(v)} (values: ${decl.values.join(", ")})` })
         }
+        break
+      case "string":
+        if (typeof v !== "string") out.push({ code: "type-mismatch", message: `${e.variable} is a string, set to ${JSON.stringify(v)}` })
         break
     }
   }
@@ -102,8 +130,18 @@ export function beforeEffect(cond: Cond, effect: Effect, schema: StateSchema): C
     return term && (isConst(term, true) ? FALSE : isConst(term, false) ? TRUE : { kind: "not", term })
   }
   // Effects never change a visit count.
-  if (cond.kind === "visit" || cond.variable !== effect.variable) return cond
+  if (cond.kind === "visit") return cond
+  if (cond.kind === "has") return cond.variable === effect.variable ? undefined : cond
+  const rhsIsVar =
+    typeof cond.value === "string" &&
+    (schema[cond.variable]?.type === "number" || schema[cond.variable]?.type === "int") &&
+    (schema[cond.value]?.type === "number" || schema[cond.value]?.type === "int")
+  if (rhsIsVar) {
+    return cond.variable === effect.variable || cond.value === effect.variable ? undefined : cond
+  }
+  if (cond.variable !== effect.variable) return cond
   const decl = schema[effect.variable]
+  if (decl?.type === "set") return undefined
   // A set, or a multiply by 0, leaves one value whatever came before.
   if (effect.op === "set" || (effect.op === "mul" && effect.amount === 0)) return evalCond(cond, applyEffects({}, [effect], schema)) ? TRUE : FALSE
   if (!decl || (decl.type !== "number" && decl.type !== "int") || typeof effect.amount !== "number" || typeof cond.value !== "number") return undefined

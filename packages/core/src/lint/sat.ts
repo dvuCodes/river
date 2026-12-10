@@ -20,6 +20,7 @@ function nnf(c: Cond, neg: boolean): Cond {
   switch (c.kind) {
     case "cmp": return neg ? { ...c, op: NEGATE[c.op] } : c
     case "visit": return neg ? { ...c, op: NEGATE[c.op] } : c
+    case "has": return neg ? { kind: "not", term: c } : c
     case "not": return nnf(c.term, !neg)
     case "and": {
       const terms = c.terms.map((t) => nnf(t, neg))
@@ -44,7 +45,9 @@ function dnf(c: Cond): Atom[][] | null {
     case "cmp": return [[{ variable: c.variable, op: c.op, value: c.value }]]
     // Visit counts are not part of the state schema: a variable no schema declares, so never constrained.
     case "visit": return [[{ variable: visitVariable(c.passageId), op: c.op, value: c.value }]]
-    case "not": return null // never happens after nnf
+    // Set membership is over-approximated as unconstrained to avoid false positives.
+    case "has": return [[]]
+    case "not": return c.term.kind === "has" ? [[]] : null // non-has never happens after nnf
     case "or": {
       const out: Atom[][] = []
       for (const t of c.terms) {
@@ -78,11 +81,14 @@ export type Box = Map<string, Dom>
 /** Any state within the schema ranges. */
 export const anyState = (): Box[] => [new Map()]
 
-function fullDom(decl: VarDecl): Dom {
+function fullDom(decl: VarDecl): Dom | undefined {
   if (decl.type === "number" || decl.type === "int") {
     return { kind: "num", lo: decl.min ?? -Infinity, loStrict: false, hi: decl.max ?? Infinity, hiStrict: false, isInt: decl.type === "int", not: new Set() }
   }
-  return { kind: "set", values: new Set<string | boolean>(decl.type === "bool" ? [true, false] : decl.values) }
+  if (decl.type === "bool" || decl.type === "enum") {
+    return { kind: "set", values: new Set<string | boolean>(decl.type === "bool" ? [true, false] : decl.values) }
+  }
+  return undefined
 }
 
 const copyDom = (d: Dom): Dom => (d.kind === "num" ? { ...d, not: new Set(d.not) } : { kind: "set", values: new Set(d.values) })
@@ -144,10 +150,17 @@ function narrowBox(box: Box, clause: Atom[], schema: StateSchema): Box | undefin
   const copied = new Set<string>()
   for (const a of clause) {
     const decl = schema[a.variable]
-    if (!decl) continue // unknown variable: no constraint
+    if (!decl || decl.type === "string" || decl.type === "set") continue // unconstrained domain
+    // Variable-to-variable numeric comparisons are over-approximated as unconstrained (no false positives).
+    if ((decl.type === "number" || decl.type === "int") && typeof a.value === "string") {
+      const rhs = schema[a.value]
+      if (rhs && (rhs.type === "number" || rhs.type === "int")) continue
+    }
     if (!copied.has(a.variable)) {
       const cur = out.get(a.variable)
-      out.set(a.variable, cur ? copyDom(cur) : fullDom(decl))
+      const dom = cur ? copyDom(cur) : fullDom(decl)
+      if (!dom) continue
+      out.set(a.variable, dom)
       copied.add(a.variable)
     }
     if (!narrowDom(out.get(a.variable)!, a)) return undefined
@@ -242,10 +255,11 @@ function effectOnNum(d: NumDom, e: Effect, decl: VarDecl): NumDom | undefined {
 /** The boxes after one effect. */
 export function applyEffect(boxes: Box[], e: Effect, schema: StateSchema): Box[] {
   const decl = schema[e.variable]
-  if (!decl) return boxes
+  if (!decl || decl.type === "string" || decl.type === "set") return boxes
   return boxes.map((box) => {
     const out: Box = new Map(box)
     const cur = box.get(e.variable) ?? fullDom(decl)
+    if (!cur) return out
     let next: Dom | undefined
     if (cur.kind === "num") next = effectOnNum(cur, e, decl)
     else if (e.op === "set") next = { kind: "set", values: new Set([e.amount as string | boolean]) }
@@ -310,8 +324,8 @@ export function stateBox(state: GameState, schema: StateSchema, leaveEngineFree 
     if (v === undefined) continue
     if (decl.type === "number" || decl.type === "int") {
       if (typeof v === "number") box.set(name, point(v, decl.type === "int"))
-    } else if (typeof v === "string" || typeof v === "boolean") {
-      box.set(name, { kind: "set", values: new Set([v]) })
+    } else if (decl.type === "bool" || decl.type === "enum") {
+      if (typeof v === "string" || typeof v === "boolean") box.set(name, { kind: "set", values: new Set([v]) })
     }
   }
   return box
@@ -369,9 +383,10 @@ export function sampleEngineUpdates(box: Box, state: GameState, schema: StateSch
   const updates: GameState = {}
   for (const [name, dom] of box) {
     if (!schema[name]?.engine) continue
-    const val = pickDomValue(dom, state[name])
+    const cur = state[name]
+    const val = pickDomValue(dom, Array.isArray(cur) ? undefined : cur)
     if (val === undefined) return undefined
-    if (val !== state[name]) updates[name] = val
+    if (val !== cur) updates[name] = val
   }
   return updates
 }

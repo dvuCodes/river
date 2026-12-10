@@ -477,7 +477,7 @@ func _run_tests() -> void:
 
 describe("Godot 4 runtime addon packaging", () => {
   it("resolves GODOT_RUNTIME_DIR with all addon files", () => {
-    for (const file of ["plugin.cfg", "river_plugin.gd", "river_story.gd", "river_runner.gd"]) {
+    for (const file of ["plugin.cfg", "river_bridge.gd", "river_plugin.gd", "river_story.gd", "river_runner.gd"]) {
       expect(existsSync(path.join(GODOT_RUNTIME_DIR, file)), file).toBe(true)
     }
   })
@@ -487,6 +487,7 @@ describe("Godot 4 runtime addon packaging", () => {
     const files = await installGodotRuntime(projectDir)
     expect(files.map((f) => path.basename(f))).toEqual([
       "plugin.cfg",
+      "river_bridge.gd",
       "river_plugin.gd",
       "river_runner.gd",
       "river_story.gd",
@@ -721,6 +722,218 @@ func _run() -> void:
     expect(res.output).not.toMatch(/SCRIPT ERROR|Parse Error/)
     expect(res.code, `godot parity script failed:\n${res.output}`).toBe(0)
     expect(res.output).toContain("ALL_PARITY_TESTS_PASSED")
+  })
+
+  it("matches @river/core for string, set, has(), set +=/-= effects, and numeric var-to-var comparisons", async () => {
+    const projectDir = path.join(scratch, "godot-state-types-parity")
+    mkdirSync(projectDir, { recursive: true })
+    await installGodotRuntime(projectDir)
+    writeFileSync(path.join(projectDir, "project.godot"), STRICT_PROJECT_GODOT, "utf8")
+
+    const schema: StateSchema = {
+      location: { type: "string", initial: "gate" },
+      note: { type: "string" },
+      inventory: { type: "set", initial: ["lantern", "chalk", "lantern"] },
+      tags: { type: "set" },
+      hp: { type: "int", min: 0, max: 100, initial: 40 },
+      max_hp: { type: "int", min: 0, max: 100, initial: 50 },
+      threshold: { type: "number", min: 0, max: 100, initial: 40.5 },
+    }
+
+    const storyTwee = [
+      ":: StoryData",
+      '{ "ifid": "7A2C9E1F-8B4D-4E5F-9A1B-2C3D4E5F6A7B", "start": "Start" }',
+      "",
+      ":: Start",
+      "@id start",
+      "--",
+      'Loc={location}. Bag={inventory}. {when has(inventory, "brass key"): Has key. | No key.} {when has(tags, stealth): Hidden. | Visible.} {when hp >= max_hp: Full HP. | Wounded.} {when hp < threshold: Below threshold. | Above threshold.}',
+      '[[Grab key->Courtyard]] @set location = "courtyard", inventory += "brass key", tags += "stealth"',
+      '[[Duplicate lantern->Start]] @set inventory += "lantern"',
+      '[[Drop chalk->Start]] @set inventory -= "chalk", hp += 10',
+      '[[Unlock vault->Vault]] @when has(inventory, "brass key") and location == "courtyard" and hp >= max_hp',
+      '[[Low HP exit->Start]] @when hp < max_hp',
+      "",
+      ":: Courtyard",
+      "@id courtyard",
+      "--",
+      'At {location} with {inventory}. {when location == "courtyard": In yard. | Elsewhere.} {when has(inventory, "brass key"): Ready. | Missing.}',
+      '[[Heal to full->Courtyard]] @when hp < max_hp @set hp += 10, inventory -= "chalk"',
+      '[[Enter vault->Vault]] @when has(inventory, "brass key") and has(tags, stealth) and hp == max_hp',
+      '[[Back to gate->Start]] @set location = "gate", tags -= "stealth"',
+      "",
+      ":: Vault",
+      "@id vault",
+      "@when has(inventory, \"brass key\") and hp >= threshold",
+      "@end",
+      "--",
+      "Inside the vault at {location}. Bag={inventory}.",
+      "",
+    ].join("\n")
+
+    const parsed = parseTwee3(storyTwee, "state_parity.twee")
+    expect(parsed.diagnostics).toEqual([])
+    const exportedData = exportStory(parsed.story, schema, "state_parity")
+    writeFileSync(path.join(projectDir, "state_parity.json"), JSON.stringify(exportedData, null, 2), "utf8")
+
+    // Play the exact scripted sequence in @river/core to build the golden trace.
+    const play = createPlaytest(parsed.story, schema)
+    const snapCore = () => ({
+      passage: play.current().id,
+      state: structuredClone(play.state()),
+      text: play.renderedText(),
+      open: play.choices().map((c) => c.open),
+    })
+    const coreTrace = [snapCore()]
+    const steps: ({ choose: number } | { undo: true })[] = [
+      { choose: 1 }, // Duplicate lantern (no-op set add)
+      { choose: 0 }, // Grab key -> Courtyard
+      { choose: 0 }, // Heal to full (hp 40->50 == max_hp, drop chalk)
+      { undo: true }, // Undo back to Courtyard with hp=40 and chalk restored
+      { choose: 0 }, // Heal to full again
+      { choose: 1 }, // Enter vault (has key, has stealth, hp == max_hp, target @when hp >= threshold)
+    ]
+    for (const s of steps) {
+      if ("choose" in s) play.choose(s.choose)
+      else play.undo()
+      coreTrace.push(snapCore())
+    }
+
+    const gdScript = `extends SceneTree
+
+var _failures: Array[String] = []
+
+
+func _assert(cond: bool, msg: String) -> void:
+	if not cond:
+		_failures.append(msg)
+		printerr("FAIL: " + msg)
+
+
+func _initialize() -> void:
+	_run()
+	if _failures.is_empty():
+		print("ALL_STATE_TYPES_PARITY_PASSED")
+		quit(0)
+	else:
+		printerr("FAILED COUNT: %d" % _failures.size())
+		quit(1)
+
+
+func _snap(r: RiverRunner) -> Dictionary:
+	var open_flags: Array = []
+	for entry: Dictionary in r.get_choices():
+		open_flags.append(bool(entry["open"]))
+	return {
+		"passage": r.current_id(),
+		"state": r.get_state(),
+		"text": r.render_text(),
+		"open": open_flags,
+	}
+
+
+func _run() -> void:
+	var story: RiverStory = RiverStory.load_from_file("res://state_parity.json")
+	_assert(story != null, "state_parity.json loaded")
+	if story == null:
+		return
+
+	# 1. Initial state defaults & set normalization (dedup + sort)
+	var init_st: Dictionary = story.initial_state()
+	_assert(init_st["location"] is String and init_st["location"] == "gate", "string initial == gate")
+	_assert(init_st["note"] is String and init_st["note"] == "", "string default == empty")
+	_assert(init_st["inventory"] == ["chalk", "lantern"], "set initial deduped & sorted: " + str(init_st["inventory"]))
+	_assert(init_st["tags"] == [], "set default == []")
+
+	# 2. Step-by-step trace matching @river/core
+	var r: RiverRunner = RiverRunner.new()
+	var state_events: Array[String] = []
+	r.state_changed.connect(func(v: String, _old_v: Variant, new_v: Variant) -> void:
+		state_events.append("%s=%s" % [v, str(new_v)])
+	)
+	r.start(story)
+	var trace: Array = [_snap(r)]
+
+	# Duplicate set add must not emit spurious state_changed
+	state_events.clear()
+	_assert(r.choose(1), "choose 1: duplicate lantern")
+	_assert(state_events.is_empty(), "duplicate set add emits no state_changed: " + str(state_events))
+	_assert(r.get_state()["inventory"] == ["chalk", "lantern"], "duplicate add keeps sorted unique set")
+	trace.append(_snap(r))
+
+	# Grab key -> Courtyard
+	_assert(r.choose(0), "choose 0: Grab key -> Courtyard")
+	_assert(r.get_state()["location"] == "courtyard", "location updated to courtyard")
+	_assert(r.get_state()["inventory"] == ["brass key", "chalk", "lantern"], "set += sorted: " + str(r.get_state()["inventory"]))
+	_assert(r.get_state()["tags"] == ["stealth"], "tags += stealth")
+	_assert(r.eval_cond({ "kind": "has", "variable": "inventory", "item": "brass key" }), "eval_cond has(inventory, brass key)")
+	_assert(not r.eval_cond({ "kind": "has", "variable": "inventory", "item": "missing" }), "eval_cond has missing false")
+	_assert(r.eval_cond({ "kind": "cmp", "variable": "hp", "op": "<", "value": "max_hp" }), "numeric var-to-var hp < max_hp true")
+	_assert(r.eval_cond({ "kind": "cmp", "variable": "hp", "op": "<", "value": "threshold" }), "numeric var-to-var int < float true")
+	_assert(not r.eval_cond({ "kind": "cmp", "variable": "hp", "op": ">=", "value": "max_hp" }), "numeric var-to-var hp >= max_hp false")
+	trace.append(_snap(r))
+
+	# Heal to full (hp 40->50 == max_hp, drop chalk)
+	_assert(r.choose(0), "choose 0: Heal to full")
+	_assert(r.get_state()["hp"] == 50, "hp healed to 50")
+	_assert(r.get_state()["inventory"] == ["brass key", "lantern"], "set -= chalk removed chalk")
+	_assert(r.eval_cond({ "kind": "cmp", "variable": "hp", "op": "==", "value": "max_hp" }), "numeric var-to-var hp == max_hp true")
+	_assert(r.eval_cond({ "kind": "cmp", "variable": "hp", "op": ">", "value": "threshold" }), "numeric var-to-var hp > threshold true")
+	trace.append(_snap(r))
+
+	# Undo restores set and numeric state
+	_assert(r.undo(), "undo heal")
+	_assert(r.get_state()["hp"] == 40, "undo restored hp=40")
+	_assert(r.get_state()["inventory"] == ["brass key", "chalk", "lantern"], "undo restored chalk to set")
+	trace.append(_snap(r))
+
+	# Heal again, then enter vault
+	_assert(r.choose(0), "re-heal")
+	trace.append(_snap(r))
+	_assert(r.choose(1), "enter vault")
+	_assert(r.is_over(), "vault is ending")
+	trace.append(_snap(r))
+
+	print("STATE_PARITY_TRACE " + JSON.stringify(trace))
+
+	# 3. Save / load JSON round-trip preserves string & set types
+	var saved: Variant = JSON.parse_string(JSON.stringify(r.to_dict()))
+	var loaded: RiverRunner = RiverRunner.new()
+	_assert(loaded.from_dict(saved as Dictionary, story), "from_dict loads string & set save")
+	_assert(loaded.get_state()["location"] == "courtyard", "loaded string preserved")
+	_assert(loaded.get_state()["inventory"] == ["brass key", "lantern"], "loaded set preserved")
+	_assert(loaded.get_state()["tags"] == ["stealth"], "loaded tags set preserved")
+
+	# 4. set_var validation for string and set
+	var v_runner: RiverRunner = RiverRunner.new()
+	v_runner.start(story)
+	_assert(not v_runner.set_var("location", 123), "set_var rejects int for string")
+	_assert(not v_runner.set_var("location", true), "set_var rejects bool for string")
+	_assert(v_runner.set_var("location", "bridge"), "set_var accepts string")
+	_assert(v_runner.get_state()["location"] == "bridge", "location updated to bridge")
+
+	_assert(not v_runner.set_var("inventory", "not_array"), "set_var rejects string for set")
+	_assert(not v_runner.set_var("inventory", ["ok", 42]), "set_var rejects non-string element in set")
+	_assert(v_runner.set_var("inventory", ["zeta", "alpha", "zeta"]), "set_var accepts string array for set")
+	_assert(v_runner.get_state()["inventory"] == ["alpha", "zeta"], "set_var normalizes (dedupes + sorts) set")
+
+	# Removing a non-existent item via apply_effects is a no-op
+	var after_rm: Dictionary = v_runner.apply_effects(v_runner.get_state(), [{ "variable": "inventory", "op": "remove", "amount": "ghost" }])
+	_assert(after_rm["inventory"] == ["alpha", "zeta"], "removing missing item leaves set intact")
+`
+    writeFileSync(path.join(projectDir, "test_state_parity.gd"), gdScript, "utf8")
+
+    const imp = await runGodot(bin!, ["--headless", "--path", projectDir, "--import"])
+    expect(imp.code, `godot --import failed:\n${imp.output}`).toBe(0)
+
+    const res = await runGodot(bin!, ["--headless", "--path", projectDir, "-s", "res://test_state_parity.gd"])
+    expect(res.output).not.toMatch(/SCRIPT ERROR|Parse Error/)
+    expect(res.code, `godot state types parity script failed:\n${res.output}`).toBe(0)
+    expect(res.output).toContain("ALL_STATE_TYPES_PARITY_PASSED")
+
+    const traceLine = res.output.split(/\r?\n/).find((l) => l.startsWith("STATE_PARITY_TRACE "))
+    expect(traceLine, res.output).toBeDefined()
+    expect(JSON.parse(traceLine!.slice("STATE_PARITY_TRACE ".length))).toEqual(coreTrace)
   })
 })
 
