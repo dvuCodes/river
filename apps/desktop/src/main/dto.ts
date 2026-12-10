@@ -4,6 +4,7 @@ import {
   type StateSchema,
   type Story,
   contentPassages,
+  extractPassageBindings,
   formatCond,
   formatEffects,
   passagePosition,
@@ -55,6 +56,7 @@ export function storyDTO(
     passages: contentPassages(story).map((p) => passageDTO(story, p)),
     diagnostics,
     positions,
+    bindings: extractPassageBindings(story, schema),
     schema,
   }
 }

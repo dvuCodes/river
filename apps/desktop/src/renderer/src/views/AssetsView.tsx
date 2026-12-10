@@ -40,6 +40,7 @@ import {
   renderSpriteThumbDataUrl,
   type LoadedRaster,
 } from "../components/spriteCanvas"
+import { AudioStudioPanel } from "../components/AudioStudioPanel"
 import { SpriteSlicerPanel, type SpriteAutoParams, type SpriteGridParams } from "../components/SpriteSlicerPanel"
 import { SpriteStageOverlay } from "../components/SpriteStageOverlay"
 import { SvgLayerEditor } from "../components/SvgLayerEditor"
@@ -184,15 +185,16 @@ export function AssetsView(props: {
   imageStatus: ImageGenStatus | null
   onOpenSettings(): void
   onOpenBoard(): void
+  focus?: { tab?: "controls" | "sprites" | "svg" | "audio" | undefined; selectLatest?: boolean | undefined; nonce: number } | undefined
   tick?: number
   active?: boolean
 }) {
-  const { board, imageStatus, onOpenSettings, onOpenBoard, tick = 0, active = true } = props
+  const { board, imageStatus, onOpenSettings, onOpenBoard, focus, tick = 0, active = true } = props
   const [sessions, setSessions] = useState<AssetStudioSessionDTO[]>([])
   const [projectFiles, setProjectFiles] = useState<ProjectAssetFileDTO[]>([])
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null)
-  const [inspectorTab, setInspectorTab] = useState<"controls" | "sprites" | "svg">("controls")
+  const [inspectorTab, setInspectorTab] = useState<"controls" | "sprites" | "svg" | "audio">("controls")
   const [loadingList, setLoadingList] = useState(true)
 
   // Generation controls
@@ -310,6 +312,26 @@ export function AssetsView(props: {
   useEffect(() => {
     void refreshData()
   }, [refreshData, tick])
+
+  const lastFocusNonceRef = useRef<number | null>(null)
+  useEffect(() => {
+    if (!focus || lastFocusNonceRef.current === focus.nonce) return
+    lastFocusNonceRef.current = focus.nonce
+    if (focus.tab) setInspectorTab(focus.tab)
+    if (focus.selectLatest) {
+      void window.river
+        .assetStudioList()
+        .then((list) => {
+          setSessions(list)
+          const newest = list[0]
+          if (newest) {
+            setActiveSessionId(newest.id)
+            setActiveTurnId(newest.turns[newest.turns.length - 1]?.id ?? null)
+          }
+        })
+        .catch(() => {})
+    }
+  }, [focus])
 
   useSmokeReady("assets", active && !loadingList)
 
@@ -1201,7 +1223,7 @@ export function AssetsView(props: {
         )}
       </main>
 
-      {/* Right inspector: Nano Banana 3 Controls & Live SVG Layer Editor */}
+      {/* Right inspector: Nano Banana 3 Controls, Sprite Slicer, Live SVG & Audio Studio */}
       <aside className="assets-inspector">
         <div className="inspector-tabs">
           <button
@@ -1228,10 +1250,17 @@ export function AssetsView(props: {
           >
             SVG{isSvgTurn && svgDirty ? " •" : ""}
           </button>
+          <button
+            type="button"
+            className={cx("tab-btn", inspectorTab === "audio" && "is-on")}
+            onClick={() => setInspectorTab("audio")}
+          >
+            Audio
+          </button>
         </div>
 
         <div className="inspector-scroll">
-          {missingKey && (
+          {missingKey && inspectorTab !== "audio" && (
             <div className="banner banner-warn">
               <div>
                 <strong>No Gemini API key configured.</strong> Add a key in Settings (or set <span className="mono">GEMINI_API_KEY</span>) to generate with Nano Banana 3.
@@ -1242,10 +1271,12 @@ export function AssetsView(props: {
             </div>
           )}
 
-          {err && <p className="err-note">{err}</p>}
-          {note && <p className="ok-note">{note}</p>}
+          {inspectorTab !== "audio" && err && <p className="err-note">{err}</p>}
+          {inspectorTab !== "audio" && note && <p className="ok-note">{note}</p>}
 
-          {inspectorTab === "sprites" ? (
+          {inspectorTab === "audio" ? (
+            <AudioStudioPanel tick={tick} />
+          ) : inspectorTab === "sprites" ? (
             <SpriteSlicerPanel
               raster={isSvgTurn ? null : raster}
               sprites={sprites}

@@ -10,7 +10,7 @@ export {
   type McpLaunch,
   type QueryOptionDeps,
 } from "./options"
-export { BRIEF_MAX, VOICE_MAX, SYSTEM_PROMPTS, systemPrompt, turnContext } from "./prompts"
+export { BRIEF_MAX, VOICE_MAX, SYSTEM_PROMPTS, systemPrompt, turnContext, composeUserPrompt } from "./prompts"
 export {
   createCanUseTool,
   decideToolCall,
@@ -38,6 +38,50 @@ export {
   type ClaudeArgsOptions,
   type ClaudeCommand,
 } from "./claude-code"
+export {
+  GEMINI_API_DEFAULT_BASE_URL,
+  GEMINI_API_VERSION,
+  GEMINI_MAX_TURNS,
+  McpStdioToolBridge,
+  buildGeminiInteractionsRequest,
+  createRiverMcpBridge,
+  runGeminiApiTurn,
+  type GeminiApiRunDeps,
+  type GeminiApiRunResult,
+  type GeminiToolBridge,
+  type McpContentBlock,
+  type McpToolCallResult,
+  type McpToolDefinition,
+} from "./gemini-api"
+export {
+  GeminiStreamMapper,
+  buildGeminiCliArgs,
+  findGeminiOnPath,
+  geminiCliEnv,
+  geminiMcpSettingsJson,
+  getGeminiCliStatus,
+  openGeminiSignIn,
+  resolveGeminiCommand,
+  resolveNpmShimEntrypoint,
+  runGeminiCliTurn,
+  type GeminiCliArgsOptions,
+  type GeminiCliRunDeps,
+  type GeminiCliRunResult,
+  type GeminiCommand,
+} from "./gemini-cli"
+export {
+  AgyStreamMapper,
+  buildAgyArgs,
+  findAgyOnPath,
+  getAntigravityCliStatus,
+  openAntigravitySignIn,
+  parseAgyModelsOutput,
+  resolveAgyCommand,
+  runAntigravityCliTurn,
+  type AgyCommand,
+  type AntigravityCliRunDeps,
+  type AntigravityCliRunResult,
+} from "./antigravity-cli"
 export { approvalPipeName, startApprovalServer, type ApprovalServer, type ApprovalDecider } from "./approval"
 export { MessageMapper, toolResultText } from "./events"
 export { unifiedDiff } from "./diff"

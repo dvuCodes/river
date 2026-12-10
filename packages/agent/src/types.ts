@@ -20,9 +20,25 @@
 export type AgentMode = "story" | "plan" | "implement" | "build" | "concept" | "writer"
 
 /** Models River knows by name. Any other id that passes isValidModel is accepted too (a newer model, a custom one). */
-export const KNOWN_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-4-5"] as const
+export const CLAUDE_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-4-5"] as const
+export const GEMINI_MODELS = ["gemini-4-neon", "gemini-4-argon", "gemini-4-hydrogen", "gemini-3.8-flash"] as const
+export const ANTIGRAVITY_MODELS = [
+  "gemini-4-neon-high",
+  "gemini-4-neon-xhigh",
+  "gemini-4-neon-medium",
+  "gemini-4-neon-low",
+  "gemini-4-carbon-high",
+  "gemini-4-hydrogen-high",
+  "claude-opus-5-5-high",
+  "claude-sonnet-5-5-high",
+] as const
+export const KNOWN_MODELS = CLAUDE_MODELS
 
 export const DEFAULT_MODEL = "claude-opus-5-5"
+export const DEFAULT_GEMINI_MODEL = "gemini-4-neon"
+export const DEFAULT_ANTIGRAVITY_MODEL = "gemini-4-neon-high"
+
+export type ThinkingLevel = "low" | "medium" | "high" | "xhigh"
 
 /**
  * A model id as the backends take it: starts with a letter or digit (never "-", which the claude CLI would read as a
@@ -42,8 +58,21 @@ export type AgentModel = string
  * - "api-key":     the Agent SDK with an Anthropic API key the app passes in.
  * - "claude-code": the user's own installed `claude` CLI, signed in with their own account.
  *                  River never sees or stores that sign-in; it only starts the CLI.
+ * - "gemini-api":  Google Gemini Interactions API with a Gemini API key and River MCP tools.
+ * - "gemini-cli":      the user's own installed `gemini` CLI, signed in with their Google AI Pro/Ultra account.
+ *                      River never reads or stores OAuth tokens; it only starts the CLI.
+ * - "antigravity-cli": the user's own installed `agy` (Antigravity) CLI, signed in with their own account.
+ *                      River never reads or stores credentials; it only starts the CLI.
  */
-export type AgentBackend = "api-key" | "claude-code"
+export type AgentBackend = "api-key" | "claude-code" | "gemini-api" | "gemini-cli" | "antigravity-cli"
+
+export interface ActiveContext {
+  stage?: string
+  selectedPassageId?: string
+  activeShotId?: string
+  selectedAsset?: string
+  lintSummary?: string
+}
 
 export interface AgentTurnRequest {
   /** Absolute path of the game repo (the folder with river.json). */
@@ -72,6 +101,37 @@ export interface AgentTurnRequest {
   apiKey?: string
   /** The `claude` executable for the "claude-code" backend. Default: `claude` found on PATH. */
   claudePath?: string
+  /** GEMINI_API_KEY for the "gemini-api" backend. The app passes it in; the agent never reads it from disk. */
+  geminiApiKey?: string
+  /** The `gemini` executable for the "gemini-cli" backend. Default: `gemini` found on PATH. */
+  geminiPath?: string
+  /** Optional Google Cloud project ID forwarded to the "gemini-cli" backend. */
+  googleCloudProject?: string
+  /** The `agy` executable for the "antigravity-cli" backend. Default: `agy` found on PATH. */
+  agyPath?: string
+  /** Optional base URL override for the "gemini-api" backend. Default: https://generativelanguage.googleapis.com. */
+  geminiBaseUrl?: string
+  /** Thinking depth for reasoning-capable backends (e.g. "gemini-api"). Default: "high". */
+  thinkingLevel?: ThinkingLevel
+  /** Live UI context attached to the prompt so the agent knows what the user is looking at. */
+  activeContext?: ActiveContext
+}
+
+/** What River shows about the user's Gemini CLI install. Never reads or stores OAuth tokens. */
+export interface GeminiCliStatus {
+  installed: boolean
+  version?: string
+  loggedIn: boolean
+  models?: string[]
+  error?: string
+}
+
+/** What River shows about the user's Antigravity CLI (`agy`) install. Never reads or stores credentials. */
+export interface AntigravityCliStatus {
+  installed: boolean
+  loggedIn: boolean
+  models?: { id: string; label: string }[]
+  error?: string
 }
 
 /** What River shows about the user's Claude Code install. Never email, org or token fields. */

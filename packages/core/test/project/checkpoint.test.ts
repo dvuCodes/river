@@ -139,6 +139,23 @@ describe("git checkpoints", { timeout: 30_000 }, () => {
     expect(list[0]!.ref).toBe("refs/river/checkpoints/11")
   }, 60_000)
 
+  it("auto-initializes git when checkpointing a folder without .git and lists empty checkpoints beforehand", async () => {
+    const plain = tempDir("river-nogit-")
+    try {
+      writeFileSync(path.join(plain, "story.twee"), "v1\n")
+      expect(await listCheckpoints(plain)).toEqual([])
+      const cp = await checkpoint(plain, "first build turn")
+      expect(cp.ref).toBe("refs/river/checkpoints/1")
+      expect(existsSync(path.join(plain, ".git"))).toBe(true)
+
+      writeFileSync(path.join(plain, "story.twee"), "v2\n")
+      await restoreCheckpoint(plain, cp.ref)
+      expect(readFileSync(path.join(plain, "story.twee"), "utf8")).toBe("v1\n")
+    } finally {
+      removeDir(plain)
+    }
+  })
+
   it("currentRev is the short HEAD plus +dirty when the tree changed", async () => {
     write("f.txt", "1\n")
     git(root, "add", "-A")

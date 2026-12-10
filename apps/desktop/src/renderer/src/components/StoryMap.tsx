@@ -17,6 +17,7 @@ import {
   useReactFlow,
 } from "@xyflow/react"
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import type { PassageBindingInfo } from "@river/core"
 import type { OpenStateDTO, PassageDTO, StoryDTO } from "../../../shared/api"
 import { NODE_W, autoLayout, estimateHeight } from "../layout"
 import { cx } from "../util"
@@ -30,6 +31,7 @@ export interface Highlight {
 
 type PassageNodeData = {
   passage: PassageDTO
+  bindings?: PassageBindingInfo | undefined
   selected: boolean
   dim: boolean
   closed: boolean
@@ -42,8 +44,9 @@ type GhostNode = Node<{ name: string; creatable: boolean }, "ghost">
 const HIDDEN_TAGS = new Set(["start", "ending"])
 
 const PassageCard = memo(function PassageCard({ data }: NodeProps<PassageNode>) {
-  const { passage: p, selected, dim, closed, closedChoices, litChoices } = data
+  const { passage: p, bindings, selected, dim, closed, closedChoices, litChoices } = data
   const tags = p.tags.filter((t) => !HIDDEN_TAGS.has(t))
+  const hasBindings = Boolean(bindings && (bindings.shot || bindings.cues.length > 0 || bindings.engineVars.length > 0))
   return (
     <div className={cx("pnode", selected && "is-selected", dim && "is-dim", closed && "is-closed", p.isStart && "is-start", p.isEnding && "is-ending")}>
       <Handle type="target" position={Position.Left} className="h-in" />
@@ -54,6 +57,42 @@ const PassageCard = memo(function PassageCard({ data }: NodeProps<PassageNode>) 
         {p.isStart && <span className="badge badge-start">start</span>}
         {p.isEnding && <span className="badge badge-end">end</span>}
       </div>
+      {hasBindings && bindings && (
+        <div className="pnode-bindings" aria-label="Engine bindings">
+          {bindings.shot && (
+            <span className="bind-badge bind-shot mono" title={`@shot ${bindings.shot}`}>
+              <svg viewBox="0 0 14 14" aria-hidden>
+                <rect x="1.5" y="3.5" width="8" height="7" rx="1.2" />
+                <path d="M9.5 5.5l3-1.5v6l-3-1.5z" />
+              </svg>
+              <span>{bindings.shot}</span>
+            </span>
+          )}
+          {bindings.cues.length > 0 && (
+            <span
+              className="bind-badge bind-cue mono"
+              title={bindings.cues.map((c) => `@cue ${c.kind === "other" ? c.name : `${c.kind} ${c.name}`}`).join("\n")}
+            >
+              <svg viewBox="0 0 14 14" aria-hidden>
+                <path d="M2 5.5h2.5L7.5 3v8L4.5 8.5H2z" />
+                <path d="M9.6 4.8a3 3 0 0 1 0 4.4M11.3 3.4a5 5 0 0 1 0 7.2" />
+              </svg>
+              <span>{bindings.cues.length === 1 ? bindings.cues[0]!.name : `${bindings.cues.length} cues`}</span>
+            </span>
+          )}
+          {bindings.engineVars.length > 0 && (
+            <span
+              className="bind-badge bind-var mono"
+              title={`Engine vars: ${bindings.engineVars.join(", ")}`}
+            >
+              <svg viewBox="0 0 14 14" aria-hidden>
+                <path d="M8 1.5L3.5 7.5H7l-1 5 4.5-6H7z" />
+              </svg>
+              <span>{bindings.engineVars.length === 1 ? bindings.engineVars[0] : `${bindings.engineVars.length} vars`}</span>
+            </span>
+          )}
+        </div>
+      )}
       {tags.length > 0 && (
         <div className="pnode-tags">
           {tags.map((t) => (
@@ -113,6 +152,7 @@ function sameNodeData(a: MapNode, b: MapNode): boolean {
   const y = b.data
   return (
     x.passage === y.passage &&
+    x.bindings === y.bindings &&
     x.selected === y.selected &&
     x.dim === y.dim &&
     x.closed === y.closed &&
@@ -219,6 +259,7 @@ function MapInner(props: StoryMapProps) {
         width: NODE_W,
         data: {
           passage: p,
+          bindings: story.bindings?.[p.id],
           selected: p.id === selectedId,
           dim: highlight ? !highlight.passages.has(p.id) : false,
           closed: open ? open.passages[p.id] === false : false,

@@ -18,6 +18,13 @@ async function hasHead(root: string): Promise<boolean> {
   return (await gitTry(root, ["rev-parse", "--verify", "-q", "HEAD^{commit}"])) !== null
 }
 
+/** Ensure `root` is inside a git repository, initializing one in `root` if needed. */
+export async function ensureGitRepo(root: string): Promise<void> {
+  const inside = (await gitTry(root, ["rev-parse", "--is-inside-work-tree"]))?.trim()
+  if (inside === "true") return
+  await git(root, ["init"])
+}
+
 /**
  * Write a tree object of the current working tree (tracked + untracked, not ignored) without touching
  * the real index. `config` goes before each git command.
@@ -49,6 +56,7 @@ export async function snapshotCommit(root: string, label: string, config: string
 
 /** Snapshot tracked and untracked (not ignored) files without changing the working tree or the index. */
 export async function checkpoint(root: string, label: string): Promise<Checkpoint> {
+  await ensureGitRepo(root)
   const sha = await snapshotCommit(root, label)
   const existing = await listCheckpoints(root)
   const n = existing.reduce((max, c) => Math.max(max, refNumber(c.ref)), 0) + 1
@@ -60,6 +68,8 @@ export async function checkpoint(root: string, label: string): Promise<Checkpoin
 }
 
 export async function listCheckpoints(root: string): Promise<Checkpoint[]> {
+  const inside = (await gitTry(root, ["rev-parse", "--is-inside-work-tree"]))?.trim()
+  if (inside !== "true") return []
   const out = await git(root, ["for-each-ref", "--format=%(refname)%1f%(objectname)%1f%(committerdate:iso-strict)%1f%(contents)%1e", REF_PREFIX])
   const list: Checkpoint[] = []
   for (const record of out.split("\x1e")) {

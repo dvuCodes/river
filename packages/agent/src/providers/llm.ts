@@ -6,7 +6,18 @@
  * registered at runtime).
  */
 import { startAgentTurn, type AgentDeps } from "../run"
-import { DEFAULT_MODEL, KNOWN_MODELS, type AgentBackend, type AgentEvent, type AgentTurnHandlers, type AgentTurnRequest } from "../types"
+import {
+  ANTIGRAVITY_MODELS,
+  DEFAULT_ANTIGRAVITY_MODEL,
+  DEFAULT_GEMINI_MODEL,
+  DEFAULT_MODEL,
+  GEMINI_MODELS,
+  KNOWN_MODELS,
+  type AgentBackend,
+  type AgentEvent,
+  type AgentTurnHandlers,
+  type AgentTurnRequest,
+} from "../types"
 
 export interface LlmProviderRunRequest {
   prompt: string
@@ -60,7 +71,12 @@ async function* runRiverBackend(backend: AgentBackend, req: LlmProviderRunReques
     backend,
     model: req.model ?? req.turn.model,
     prompt: req.prompt || req.turn.prompt,
-    ...(req.apiKey !== undefined ? { apiKey: req.apiKey } : {}),
+    ...(req.apiKey !== undefined ? (backend === "gemini-api" ? { geminiApiKey: req.apiKey } : { apiKey: req.apiKey }) : {}),
+    ...(req.baseUrl !== undefined && backend === "gemini-api" ? { geminiBaseUrl: req.baseUrl } : {}),
+  }
+  const deps: AgentDeps = {
+    ...(req.deps ?? {}),
+    ...(req.fetch && backend === "gemini-api" ? { fetchImpl: req.fetch } : {}),
   }
   const runner = startAgentTurn(
     turnReq,
@@ -71,7 +87,7 @@ async function* runRiverBackend(backend: AgentBackend, req: LlmProviderRunReques
         (async () => ({ behavior: "deny", message: "No permission handler configured for provider run." })),
       ...(req.signal ? { signal: req.signal } : {}),
     },
-    req.deps,
+    deps,
   ).finally(() => {
     finished = true
     wake?.()
@@ -114,6 +130,45 @@ export const apiKeyLlmProvider: LlmProvider = {
   supportsStreaming: true,
   run(req) {
     return runRiverBackend("api-key", req)
+  },
+}
+
+export const geminiApiLlmProvider: LlmProvider = {
+  id: "gemini-api",
+  label: "Google Gemini API (Interactions)",
+  defaultModel: DEFAULT_GEMINI_MODEL,
+  models: [...GEMINI_MODELS],
+  envKeys: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+  supportsTools: true,
+  supportsStreaming: true,
+  run(req) {
+    return runRiverBackend("gemini-api", req)
+  },
+}
+
+export const geminiCliLlmProvider: LlmProvider = {
+  id: "gemini-cli",
+  label: "Gemini CLI (Google AI Pro / Ultra)",
+  defaultModel: DEFAULT_GEMINI_MODEL,
+  models: [...GEMINI_MODELS],
+  envKeys: [],
+  supportsTools: true,
+  supportsStreaming: true,
+  run(req) {
+    return runRiverBackend("gemini-cli", req)
+  },
+}
+
+export const antigravityCliLlmProvider: LlmProvider = {
+  id: "antigravity-cli",
+  label: "Antigravity CLI (agy)",
+  defaultModel: DEFAULT_ANTIGRAVITY_MODEL,
+  models: [...ANTIGRAVITY_MODELS],
+  envKeys: [],
+  supportsTools: true,
+  supportsStreaming: true,
+  run(req) {
+    return runRiverBackend("antigravity-cli", req)
   },
 }
 
@@ -321,6 +376,9 @@ export const openAiCompatibleLlmProvider: LlmProvider = {
 const llmProviders = new Map<string, LlmProvider>([
   [claudeCodeLlmProvider.id, claudeCodeLlmProvider],
   [apiKeyLlmProvider.id, apiKeyLlmProvider],
+  [geminiApiLlmProvider.id, geminiApiLlmProvider],
+  [geminiCliLlmProvider.id, geminiCliLlmProvider],
+  [antigravityCliLlmProvider.id, antigravityCliLlmProvider],
   [openAiCompatibleLlmProvider.id, openAiCompatibleLlmProvider],
 ])
 

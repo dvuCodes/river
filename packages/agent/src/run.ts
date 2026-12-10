@@ -1,12 +1,15 @@
 import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk"
 import { assertConceptId, checkpoint, loadPlan, loadProject, type ChangePlan, type Project } from "@river/core"
+import { runAntigravityCliTurn } from "./antigravity-cli"
 import { startApprovalServer, type ApprovalServer } from "./approval"
 import { runClaudeCodeProcess } from "./claude-code"
 import { MessageMapper } from "./events"
+import { runGeminiApiTurn, type GeminiToolBridge } from "./gemini-api"
+import { runGeminiCliTurn } from "./gemini-cli"
 import { buildQueryOptions, type McpLaunch } from "./options"
 import { createCanUseTool, decideToolCall, type PolicyContext } from "./policy"
-import { turnContext } from "./prompts"
-import { isValidModel, WRITING_ID, type AgentTurnHandlers, type AgentTurnRequest } from "./types"
+import { composeUserPrompt } from "./prompts"
+import { isValidModel, WRITING_ID, type AgentEvent, type AgentTurnHandlers, type AgentTurnRequest } from "./types"
 
 /** Injection points: packaging (MCP command, CLI binary) and tests (query). */
 export interface AgentDeps {
@@ -15,6 +18,14 @@ export interface AgentDeps {
   mcpLaunch?: McpLaunch
   /** Claude Code binary for the "api-key" backend. Default: the one shipped in the SDK's platform package. */
   pathToClaudeCodeExecutable?: string
+  /** Override `gemini` CLI binary path for the "gemini-cli" backend. */
+  geminiPath?: string
+  /** Override `agy` CLI binary path for the "antigravity-cli" backend. */
+  agyPath?: string
+  /** Injectable fetch implementation for the "gemini-api" backend. */
+  fetchImpl?: typeof fetch
+  /** Injectable MCP tool bridge for the "gemini-api" backend. */
+  geminiToolBridge?: GeminiToolBridge
   baseEnv?: Record<string, string | undefined>
   maxTurns?: number
   effort?: "low" | "medium" | "high" | "xhigh" | "max"
@@ -69,8 +80,17 @@ export async function startAgentTurn(req: AgentTurnRequest, h: AgentTurnHandlers
     if (!req.writingId) return emitError("Writer mode needs a writingId.")
     if (!WRITING_ID.test(req.writingId)) return emitError(`Invalid writing id ${JSON.stringify(req.writingId)}.`)
   }
-  if (backend !== "api-key" && backend !== "claude-code") return emitError(`Unknown agent backend: ${String(backend)}`)
+  if (
+    backend !== "api-key" &&
+    backend !== "claude-code" &&
+    backend !== "gemini-api" &&
+    backend !== "gemini-cli" &&
+    backend !== "antigravity-cli"
+  ) {
+    return emitError(`Unknown agent backend: ${String(backend)}`)
+  }
   if (backend === "api-key" && !req.apiKey) return emitError("No Anthropic API key.")
+  if (backend === "gemini-api" && !(req.geminiApiKey ?? req.apiKey)) return emitError("No Gemini API key.")
   if (h.signal?.aborted) return emitError("Turn aborted.")
 
   let checkpointRef: string | undefined
@@ -109,6 +129,9 @@ export async function startAgentTurn(req: AgentTurnRequest, h: AgentTurnHandlers
   }
   try {
     if (backend === "claude-code") await runClaudeCode(req, turn, deps)
+    else if (backend === "gemini-api") await runGeminiApi(req, turn, h, deps)
+    else if (backend === "gemini-cli") await runGeminiCli(req, turn, h, deps)
+    else if (backend === "antigravity-cli") await runAntigravityCli(req, turn, h, deps)
     else await runSdk(req, turn, deps)
     flushSession()
     if (abortController.signal.aborted && !mapper.sawResult) {
@@ -139,7 +162,7 @@ async function runSdk(req: AgentTurnRequest, turn: Turn, deps: AgentDeps): Promi
     ...(deps.maxTurns ? { maxTurns: deps.maxTurns } : {}),
     ...(deps.effort ? { effort: deps.effort } : {}),
   })
-  const q = (deps.query ?? sdkQuery)({ prompt: turnContext(req) + req.prompt, options })
+  const q = (deps.query ?? sdkQuery)({ prompt: composeUserPrompt(req), options })
   for await (const msg of q) {
     turn.mapper.handle(msg)
     if (turn.abortController.signal.aborted) break
@@ -166,5 +189,77 @@ async function runClaudeCode(req: AgentTurnRequest, turn: Turn, deps: AgentDeps)
     }
   } finally {
     await approvals?.close()
+  }
+}
+
+/** Bridge direct backend events through the turn's mapper session/done tracking. */
+function forwardBackendEvent(turn: Turn, h: AgentTurnHandlers): (ev: AgentEvent) => void {
+  return (ev) => {
+    if (ev.type === "session") {
+      if (!turn.mapper.hasEmittedSession) {
+        turn.mapper.emitSession(ev.sessionId)
+      } else {
+        h.onEvent({ type: "session", sessionId: ev.sessionId })
+      }
+      return
+    }
+    if (ev.type === "done") {
+      turn.mapper.sawResult = true
+    }
+    h.onEvent(ev)
+  }
+}
+
+/** "gemini-api": native Gemini Interactions API with River MCP tools and approval diffs. */
+async function runGeminiApi(req: AgentTurnRequest, turn: Turn, h: AgentTurnHandlers, deps: AgentDeps): Promise<void> {
+  await runGeminiApiTurn(
+    req,
+    turn.policy,
+    forwardBackendEvent(turn, h),
+    turn.abortController.signal,
+    {
+      ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+      ...(deps.geminiToolBridge ? { toolBridge: deps.geminiToolBridge } : {}),
+      ...(deps.mcpLaunch ? { mcpLaunch: deps.mcpLaunch } : {}),
+      ...(deps.baseEnv ? { baseEnv: deps.baseEnv } : {}),
+      ...(deps.maxTurns ? { maxTurns: deps.maxTurns } : {}),
+    },
+  )
+}
+
+/** "gemini-cli": the user's own `gemini` CLI signed in via Google AI Pro/Ultra OAuth. */
+async function runGeminiCli(req: AgentTurnRequest, turn: Turn, h: AgentTurnHandlers, deps: AgentDeps): Promise<void> {
+  const signal = turn.abortController.signal
+  const { code, stderr } = await runGeminiCliTurn(
+    { ...req, root: turn.project.root },
+    { onEvent: forwardBackendEvent(turn, h) },
+    signal,
+    {
+      ...(deps.geminiPath ? { geminiPath: deps.geminiPath } : {}),
+      ...(deps.baseEnv ? { baseEnv: deps.baseEnv } : {}),
+      ...(deps.mcpLaunch ? { mcpLaunch: deps.mcpLaunch } : {}),
+    },
+  )
+  if (!turn.mapper.sawResult && !signal.aborted && code !== 0) {
+    const tail = stderr.trim().split(/\r?\n/).slice(-3).join(" ").slice(0, 400)
+    throw new Error(`Gemini CLI exited with code ${String(code)}${tail ? `: ${tail}` : ""}`)
+  }
+}
+
+/** "antigravity-cli": the user's own `agy` CLI. */
+async function runAntigravityCli(req: AgentTurnRequest, turn: Turn, h: AgentTurnHandlers, deps: AgentDeps): Promise<void> {
+  const signal = turn.abortController.signal
+  const { code, stderr } = await runAntigravityCliTurn(
+    { ...req, root: turn.project.root },
+    { onEvent: forwardBackendEvent(turn, h) },
+    signal,
+    {
+      ...(deps.agyPath ? { agyPath: deps.agyPath } : {}),
+      ...(deps.baseEnv ? { baseEnv: deps.baseEnv } : {}),
+    },
+  )
+  if (!turn.mapper.sawResult && !signal.aborted && code !== 0) {
+    const tail = stderr.trim().split(/\r?\n/).slice(-3).join(" ").slice(0, 400)
+    throw new Error(`Antigravity CLI exited with code ${String(code)}${tail ? `: ${tail}` : ""}`)
   }
 }

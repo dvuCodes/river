@@ -3330,3 +3330,540 @@ input[type="checkbox"] {
   font-size: 11px;
   color: var(--ok);
 }
+
+
+/* ---------- Agent-First Shell & Persistent Agent Rail ---------- */
+.app.has-agent-rail {
+  grid-template-columns: 188px minmax(0, 1fr) auto;
+}
+.app.is-resizing-rail {
+  user-select: none;
+  cursor: col-resize;
+}
+.app.is-resizing-rail iframe {
+  pointer-events: none;
+}
+.nav-agent-toggle {
+  margin: 0 0 10px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  font-weight: 600;
+}
+.nav-agent-toggle.is-on {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.agent-rail {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 300px;
+  max-width: 680px;
+  min-height: 0;
+  height: 100%;
+  border-left: 1px solid var(--line);
+  background: var(--panel);
+}
+.agent-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  width: 8px;
+  cursor: col-resize;
+  z-index: 12;
+}
+.agent-resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+  background: transparent;
+  transition: background 120ms ease;
+}
+.agent-resizer:hover::after,
+.app.is-resizing-rail .agent-resizer::after {
+  background: var(--accent);
+}
+
+/* ---------- Upgraded AgentView Header, Switchers, Starter Chips ---------- */
+.agent-root {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+}
+.agent-root .agentview {
+  flex: 1;
+  min-height: 0;
+}
+.agent-root.is-compact .chat {
+  max-width: none;
+  border-left: 0;
+  border-right: 0;
+}
+.agent-root.is-compact .chat-log > * {
+  margin-left: 10px;
+  margin-right: 10px;
+}
+.agent-root.is-compact .msg {
+  max-width: 94%;
+}
+.agent-header {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel-2);
+  flex: none;
+}
+.agent-header-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.agent-controls-row {
+  flex-wrap: wrap;
+}
+.agent-select {
+  min-height: 23px;
+  height: 23px;
+  padding: 0 6px;
+  font-size: 11px;
+  background: var(--panel);
+  border-color: var(--line);
+  min-width: 0;
+}
+.agent-model-select {
+  flex: 1;
+  min-width: 110px;
+}
+.agent-think-select {
+  flex: none;
+}
+.agent-thread-select {
+  flex: 1;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+.agent-head-icon {
+  font-size: 14px;
+  width: 22px;
+  height: 22px;
+}
+.seg-btn-more {
+  padding: 0 7px;
+  font-weight: 700;
+}
+.btn-tiny.is-on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.starter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 14px;
+}
+.starter-chip {
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--text);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+}
+.starter-chip:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.ctx-pill.ctx-live {
+  background: color-mix(in srgb, var(--accent-soft) 70%, var(--panel));
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--line));
+  color: var(--accent);
+}
+
+/* ---------- WorktreeDiffPanel ---------- */
+.wt-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+  max-height: 45%;
+  min-height: 0;
+  overflow: hidden;
+  flex: none;
+}
+.wt-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.wt-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.wt-form {
+  display: flex;
+  gap: 5px;
+}
+.wt-form input {
+  flex: 1;
+  min-width: 0;
+}
+.wt-banner {
+  margin: 0;
+  padding: 6px 8px;
+  font-size: 11.5px;
+}
+.wt-banner-ok {
+  background: var(--ok-soft);
+  border-color: color-mix(in srgb, var(--ok) 35%, transparent);
+}
+.wt-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+  overflow: hidden;
+}
+.wt-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 0;
+}
+.wt-item {
+  border: 1px solid var(--line-soft);
+  border-radius: 5px;
+  background: var(--card);
+  overflow: hidden;
+}
+.wt-file-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  font-size: 11.5px;
+}
+.wt-file-btn:hover {
+  background: var(--panel-2);
+}
+.wt-caret {
+  color: var(--muted);
+  width: 10px;
+  flex: none;
+}
+.wt-status {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 1px 5px;
+  border-radius: 3px;
+  flex: none;
+}
+.wt-st-added {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+.wt-st-modified {
+  background: var(--cond-soft);
+  color: var(--cond);
+}
+.wt-st-deleted {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.wt-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wt-diff-pre {
+  margin: 0;
+  border: 0;
+  border-top: 1px solid var(--line-soft);
+  border-radius: 0;
+  max-height: 180px;
+  font-size: 10.5px;
+}
+.wt-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line-soft);
+}
+
+/* ---------- Passage Engine-Binding Micro-Badges ---------- */
+.pnode-bindings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 0 9px 6px;
+}
+.bind-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 9.5px;
+  line-height: 1.3;
+  border: 1px solid var(--line-soft);
+  background: var(--panel-2);
+  color: var(--text-2);
+}
+.bind-badge svg {
+  width: 10px;
+  height: 10px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.bind-badge span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 110px;
+}
+.bind-shot {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+  color: var(--accent);
+}
+.bind-cue {
+  background: var(--agent-soft);
+  border-color: color-mix(in srgb, var(--agent) 30%, transparent);
+  color: var(--agent);
+}
+.bind-var {
+  background: var(--cond-soft);
+  border-color: color-mix(in srgb, var(--cond) 30%, transparent);
+  color: var(--cond);
+}
+
+/* ---------- Story Stage: Sync Pill, Paths Overlay & Playtest Drawer ---------- */
+.sync-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+.sync-pill.is-synced {
+  background: var(--ok-soft);
+  border-color: color-mix(in srgb, var(--ok) 35%, transparent);
+  color: var(--ok);
+}
+.sync-pill.is-syncing {
+  background: var(--panel-2);
+  border-color: var(--line);
+  color: var(--muted);
+}
+.sync-pill.is-blocked {
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger) 40%, transparent);
+  color: var(--danger);
+  cursor: pointer;
+}
+.sync-pill.is-blocked:hover {
+  filter: brightness(0.96);
+}
+.story-stage-body {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.story-stage-body > .mapview {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.story-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+}
+.story-overlay-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel-2);
+  flex: none;
+}
+.story-overlay-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.story-overlay-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.story-overlay-body > .view {
+  flex: 1;
+  min-height: 0;
+}
+.story-playtest-drawer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(560px, 62%);
+  z-index: 22;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border-left: 1px solid var(--line);
+  box-shadow: -8px 0 28px light-dark(rgb(20 20 15 / 0.14), rgb(0 0 0 / 0.45));
+}
+.story-playtest-drawer .playview {
+  grid-template-columns: 1fr 220px;
+}
+.story-playtest-drawer .page {
+  padding: 18px 20px 22px;
+  margin: 10px 12px 0;
+}
+.story-playtest-drawer .trail {
+  padding: 10px 16px 0;
+}
+
+/* ---------- Game Stage (Live Preview + Godot + Frames) ---------- */
+.game-view {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+}
+.game-topbar {
+  flex: none;
+}
+.game-engine-pill {
+  font-size: 10.5px;
+}
+.game-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 8px 12px 0;
+  flex: none;
+}
+.game-check-bar {
+  margin: 8px 12px 0;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  flex: none;
+}
+.game-check-bar.is-pass {
+  background: var(--ok-soft);
+  border-color: color-mix(in srgb, var(--ok) 35%, transparent);
+}
+.game-check-bar.is-fail {
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger) 35%, transparent);
+}
+.game-check-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.game-check-verdict {
+  font-weight: 600;
+  font-size: 12px;
+}
+.game-check-bar.is-pass .game-check-verdict {
+  color: var(--ok);
+}
+.game-check-bar.is-fail .game-check-verdict {
+  color: var(--danger);
+}
+.game-check-list {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 6px 0 0;
+  border-top: 1px solid var(--line-soft);
+  max-height: 150px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11px;
+}
+.game-check-item {
+  display: flex;
+  gap: 8px;
+}
+.game-check-item > span:first-child {
+  color: var(--muted);
+  flex: none;
+}
+.game-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.game-body > .view {
+  flex: 1;
+  min-height: 0;
+}
+.game-preview-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  background: #0d1012;
+}
+.game-preview-frame {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #0d1012;
+}

@@ -1,22 +1,24 @@
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react"
+import { type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import type { ActiveContext } from "@river/agent"
 import type { AgentStatus, CanvasTheme, ImageGenStatus, PlaySnapshot, ProjectInfo, StoryDTO, ViewId } from "../../shared/api"
 import { NewProjectDialog } from "./components/NewProjectDialog"
 import { ProjectDrawer } from "./components/ProjectDrawer"
 import { SettingsDialog } from "./components/SettingsDialog"
 import { cx, errorText, isSmoke } from "./util"
-import { CanvasView } from "./views/CanvasView"
 import { type AgentContext, type AgentSession, AgentView, useAgentSession } from "./views/AgentView"
+import { type AssetsTabId, resolveAgentNavigation } from "./views/agentNav"
 import { AssetsView } from "./views/AssetsView"
-import { type AgentIntent, FramesView } from "./views/FramesView"
+import { CanvasView } from "./views/CanvasView"
+import type { AgentIntent } from "./views/FramesView"
+import { GameView } from "./views/GameView"
 import { PathsView } from "./views/PathsView"
 import { PlaytestView } from "./views/PlaytestView"
 import { StoryMapView } from "./views/StoryMapView"
 
-const NAV: { id: ViewId; label: string; group: string; icon: ReactNode }[] = [
+const NAV: { id: ViewId; label: string; icon: ReactNode }[] = [
   {
     id: "story-map",
-    label: "Story map",
-    group: "Stories",
+    label: "Story",
     icon: (
       <svg viewBox="0 0 16 16" aria-hidden>
         <rect x="1.5" y="2" width="5" height="4" rx="1" />
@@ -27,55 +29,18 @@ const NAV: { id: ViewId; label: string; group: string; icon: ReactNode }[] = [
     ),
   },
   {
-    id: "paths",
-    label: "Paths",
-    group: "Stories",
-    icon: (
-      <svg viewBox="0 0 16 16" aria-hidden>
-        <circle cx="3" cy="8" r="1.6" />
-        <circle cx="13" cy="3.5" r="1.6" />
-        <circle cx="13" cy="12.5" r="1.6" />
-        <path d="M4.5 7.3C8 6 9 4 11.4 3.7M4.5 8.7C8 10 9 12 11.4 12.3" />
-      </svg>
-    ),
-  },
-  {
-    id: "playtest",
-    label: "Playtest",
-    group: "Stories",
-    icon: (
-      <svg viewBox="0 0 16 16" aria-hidden>
-        <path d="M4.5 2.8v10.4L13 8z" />
-      </svg>
-    ),
-  },
-  {
-    id: "canvas",
-    label: "Canvas",
-    group: "Review",
-    icon: (
-      <svg viewBox="0 0 16 16" aria-hidden>
-        <rect x="1.5" y="2.5" width="6" height="5" rx="0.8" />
-        <rect x="9" y="6" width="5.5" height="6.5" rx="0.8" />
-        <path d="M2.5 11.5c1.5-1.8 3-1.8 4.2 0s2 .8 2-.2" />
-      </svg>
-    ),
-  },
-  {
     id: "frames",
-    label: "Frames",
-    group: "Review",
+    label: "Game",
     icon: (
       <svg viewBox="0 0 16 16" aria-hidden>
         <rect x="1.5" y="3" width="13" height="10" rx="1.2" />
-        <path d="M1.5 10.5l3.5-3 3 2.5 2-1.5 4.5 3" />
+        <path d="M6.5 5.8v4.4L10.5 8z" />
       </svg>
     ),
   },
   {
     id: "assets",
     label: "Assets",
-    group: "Review",
     icon: (
       <svg viewBox="0 0 16 16" aria-hidden>
         <rect x="2" y="2" width="5" height="5" rx="0.8" />
@@ -86,17 +51,21 @@ const NAV: { id: ViewId; label: string; group: string; icon: ReactNode }[] = [
     ),
   },
   {
-    id: "agent",
-    label: "Agent",
-    group: "Review",
+    id: "canvas",
+    label: "Board",
     icon: (
       <svg viewBox="0 0 16 16" aria-hidden>
-        <path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z" />
-        <path d="M5.5 7h5" />
+        <rect x="1.5" y="2.5" width="6" height="5" rx="0.8" />
+        <rect x="9" y="6" width="5.5" height="6.5" rx="0.8" />
+        <path d="M2.5 11.5c1.5-1.8 3-1.8 4.2 0s2 .8 2-.2" />
       </svg>
     ),
   },
 ]
+
+const RAIL_MIN_W = 300
+const RAIL_MAX_W = 680
+const RAIL_DEFAULT_W = 390
 
 function RiverMark() {
   return (
@@ -150,6 +119,8 @@ function ProjectViewHost(props: {
   setPlayStartedNonce(n: number): void
   storyStale: boolean
   setStoryStale(stale: boolean): void
+  previewReloadNonce: number
+  onAutoExported(): void
   onPlayFrom(name: string): void
   onEditPassage(passageId: string): void
   onOpenPassage(story: string, passageId: string): void
@@ -159,6 +130,7 @@ function ProjectViewHost(props: {
   onAskAgentPrompt(prompt: string): void
   storyFocus?: { storyRel?: string | undefined; id: string; nonce: number } | undefined
   frameFocus?: { shotId: string; frame?: number | undefined; nonce: number } | undefined
+  assetsFocus?: { tab?: AssetsTabId | undefined; selectLatest?: boolean | undefined; nonce: number } | undefined
   agentPrefill?: { prompt: string; nonce: number } | undefined
   openBoard: string
   setBoard(b: string): void
@@ -176,6 +148,12 @@ function ProjectViewHost(props: {
   setAgentStatus(s: AgentStatus): void
   agentCtx: AgentContext
   setAgentCtx(c: AgentContext): void
+  activeContext: ActiveContext
+  activeContextLabel: string
+  onToggleExpandAgent(): void
+  onWorktreeApplied(): void
+  followAgent: boolean
+  onToggleFollowAgent(): void
 }) {
   const {
     project,
@@ -194,6 +172,8 @@ function ProjectViewHost(props: {
     setPlayStartedNonce,
     storyStale,
     setStoryStale,
+    previewReloadNonce,
+    onAutoExported,
     onPlayFrom,
     onEditPassage,
     onOpenPassage,
@@ -203,6 +183,7 @@ function ProjectViewHost(props: {
     onAskAgentPrompt,
     storyFocus,
     frameFocus,
+    assetsFocus,
     agentPrefill,
     openBoard,
     setBoard,
@@ -220,6 +201,12 @@ function ProjectViewHost(props: {
     setAgentStatus,
     agentCtx,
     setAgentCtx,
+    activeContext,
+    activeContextLabel,
+    onToggleExpandAgent,
+    onWorktreeApplied,
+    followAgent,
+    onToggleFollowAgent,
   } = props
   const [visited, setVisited] = useState<ReadonlySet<ViewId>>(() => new Set([view]))
   const [emptyStoryErr, setEmptyStoryErr] = useState<string | null>(null)
@@ -230,6 +217,14 @@ function ProjectViewHost(props: {
   const hasStories = project.stories.length > 0
   const showNoStories = !hasStories && (view === "story-map" || view === "paths" || view === "playtest")
   const isMounted = (id: ViewId) => view === id || visited.has(id)
+
+  const handleSetPlaySnap = useCallback(
+    (s: PlaySnapshot | null) => {
+      setPlaySnap(s)
+      setStoryStale(false)
+    },
+    [setPlaySnap, setStoryStale],
+  )
 
   return (
     <div className="view-stack">
@@ -287,9 +282,16 @@ function ProjectViewHost(props: {
               setStory(s)
               setStoryStale(true)
             }}
+            onAutoExported={onAutoExported}
             onProjectUpdated={onProjectUpdated}
             onAskAgent={onAskAgentPrompt}
             onPlayFrom={onPlayFrom}
+            playSnap={playSnap}
+            setPlaySnap={handleSetPlaySnap}
+            playReq={playReq}
+            playStartedNonce={playStartedNonce}
+            setPlayStartedNonce={setPlayStartedNonce}
+            storyStale={storyStale}
           />
         </div>
       )}
@@ -315,10 +317,7 @@ function ProjectViewHost(props: {
             onStory={setStoryRel}
             story={story}
             snap={playSnap}
-            setSnap={(s) => {
-              setPlaySnap(s)
-              setStoryStale(false)
-            }}
+            setSnap={handleSetPlaySnap}
             startReq={playReq}
             startedNonce={playStartedNonce}
             setStartedNonce={setPlayStartedNonce}
@@ -346,13 +345,16 @@ function ProjectViewHost(props: {
       )}
       {isMounted("frames") && (
         <div className={cx("view-slot", view !== "frames" && "is-hidden")} hidden={view !== "frames"}>
-          <FramesView
+          <GameView
             active={view === "frames"}
+            project={project}
             tick={framesTick}
+            previewReloadNonce={previewReloadNonce}
             board={openBoard}
             focusShot={frameFocus}
             onAgent={onAgentIntent}
             onOpenBoard={onOpenBoard}
+            onAskAgent={onAskAgentPrompt}
           />
         </div>
       )}
@@ -361,6 +363,7 @@ function ProjectViewHost(props: {
           <AssetsView
             active={view === "assets"}
             tick={assetsTick}
+            focus={assetsFocus}
             board={openBoard}
             imageStatus={imageStatus}
             onOpenSettings={onOpenSettings}
@@ -378,8 +381,14 @@ function ProjectViewHost(props: {
             ctx={agentCtx}
             setCtx={setAgentCtx}
             storyRel={storyRel || undefined}
+            activeContext={activeContext}
+            followAgent={followAgent}
+            onToggleFollowAgent={onToggleFollowAgent}
+            activeContextLabel={activeContextLabel}
             prefill={agentPrefill}
             onSettings={onOpenSettings}
+            onToggleExpand={onToggleExpandAgent}
+            onWorktreeApplied={onWorktreeApplied}
           />
         </div>
       )}
@@ -390,6 +399,10 @@ function ProjectViewHost(props: {
 export function App() {
   const [project, setProject] = useState<ProjectInfo | null | undefined>(undefined)
   const [view, setView] = useState<ViewId>("story-map")
+  const [lastStageView, setLastStageView] = useState<ViewId>("story-map")
+  const [agentRailOpen, setAgentRailOpen] = useState(!isSmoke)
+  const [railWidth, setRailWidth] = useState(RAIL_DEFAULT_W)
+  const [resizingRail, setResizingRail] = useState(false)
   const [storyRel, setStoryRel] = useState<string>("")
   const [story, setStory] = useState<StoryDTO | null>(null)
   const [storyError, setStoryError] = useState<string | null>(null)
@@ -400,8 +413,9 @@ export function App() {
   const [storyStale, setStoryStale] = useState(false)
   const [framesTick, setFramesTick] = useState(0)
   const [assetsTick, setAssetsTick] = useState(0)
+  const [previewReloadNonce, setPreviewReloadNonce] = useState(0)
   const [storyTick, setStoryTick] = useState<{ rel: string; n: number } | null>(null)
-  const [agentCtx, setAgentCtx] = useState<AgentContext>({ mode: "story" })
+  const [agentCtx, setAgentCtx] = useState<AgentContext>({ mode: "build" })
   const [agentStatus, setAgentStatus] = useState<AgentStatus | null>(null)
   const [imageStatus, setImageStatus] = useState<ImageGenStatus | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -409,10 +423,36 @@ export function App() {
   const [projectDrawerOpen, setProjectDrawerOpen] = useState(false)
   const [storyFocus, setStoryFocus] = useState<{ storyRel?: string | undefined; id: string; nonce: number } | undefined>()
   const [frameFocus, setFrameFocus] = useState<{ shotId: string; frame?: number | undefined; nonce: number } | undefined>()
+  const [assetsFocus, setAssetsFocus] = useState<{ tab?: AssetsTabId | undefined; selectLatest?: boolean | undefined; nonce: number } | undefined>()
   const [agentPrefill, setAgentPrefill] = useState<{ prompt: string; nonce: number } | undefined>()
+  const [followAgent, setFollowAgent] = useState(true)
+  const onToggleFollowAgent = useCallback(() => setFollowAgent((v) => !v), [])
+  const followAgentRef = useRef(followAgent)
+  followAgentRef.current = followAgent
   const [board, setBoard] = useState<string | null>(null)
   const [canvasTheme, setCanvasTheme] = useState<CanvasTheme>("paper")
-  const agent = useAgentSession()
+
+  const navigateView = useCallback((next: ViewId) => {
+    setView(next)
+    if (next !== "agent") setLastStageView(next)
+  }, [])
+
+  const agent = useAgentSession({
+    onEvent: (event) => {
+      if (!followAgentRef.current) return
+      const target = resolveAgentNavigation(event)
+      if (!target) return
+      navigateView(target.view)
+      if (target.view === "assets") {
+        setAssetsFocus({ tab: target.assetsTab, selectLatest: target.selectLatestAsset, nonce: Date.now() })
+        if (target.refreshAssets) setAssetsTick((t) => t + 1)
+      }
+      if (target.view === "frames") {
+        if (target.shotId) setFrameFocus({ shotId: target.shotId, nonce: Date.now() })
+        if (target.refreshFrames) setFramesTick((t) => t + 1)
+      }
+    },
+  })
   const agentReset = agent.reset
   const storyRelRef = useRef(storyRel)
   storyRelRef.current = storyRel
@@ -435,7 +475,7 @@ export function App() {
           setStoryFocus(undefined)
           setFrameFocus(undefined)
           setAgentPrefill(undefined)
-          setAgentCtx({ mode: "story" })
+          setAgentCtx({ mode: "build" })
           setBoard(null)
           agentReset()
         }
@@ -456,7 +496,8 @@ export function App() {
         setStoryFocus(undefined)
         setFrameFocus(undefined)
         setAgentPrefill(undefined)
-        setAgentCtx({ mode: "story" })
+        setAgentCtx({ mode: "build" })
+        if (!isSmoke) setAgentRailOpen(true)
         agentReset()
       } else {
         setStoryRel((cur) => (cur && p.stories.includes(cur) ? cur : (p.stories[0] ?? "")))
@@ -492,19 +533,22 @@ export function App() {
         selfCheck: true,
       }),
     )
-    return window.river.onNavigate((v) => setView(v))
-  }, [applyProject])
+    return window.river.onNavigate((v) => navigateView(v))
+  }, [applyProject, navigateView])
 
-  // Coming back to the window (e.g. from the Claude sign-in terminal): check the sign-in again, but only while it
-  // matters (Settings is open, or Claude Code is not signed in). Each check starts a `claude auth status` process, so
-  // an Alt-Tab must not start one. Refs keep the listener from being re-added on every status change.
+  // Coming back to the window (e.g. from the Claude/Gemini sign-in terminal): check the sign-in again, but only while it
+  // matters (Settings is open, or CLI backend is not signed in).
   const settingsOpenRef = useRef(settingsOpen)
   settingsOpenRef.current = settingsOpen
   const agentStatusRef = useRef(agentStatus)
   agentStatusRef.current = agentStatus
   useEffect(() => {
     const onFocus = () => {
-      if (!settingsOpenRef.current && agentStatusRef.current?.claudeCode?.loggedIn) return
+      const s = agentStatusRef.current
+      const claudeReady = s?.claudeCode?.loggedIn
+      const geminiReady = s?.geminiCli?.loggedIn
+      const antigravityReady = s?.antigravityCli?.loggedIn
+      if (!settingsOpenRef.current && claudeReady && geminiReady && antigravityReady) return
       void window.river.refreshAgentStatus().then(setAgentStatus, () => {})
     }
     window.addEventListener("focus", onFocus)
@@ -566,31 +610,45 @@ export function App() {
     [loadStory, applyProject],
   )
 
+  const focusAgent = useCallback(() => {
+    if (isSmoke) {
+      setView("agent")
+      return
+    }
+    if (view !== "agent") setAgentRailOpen(true)
+  }, [view])
+
   const onAgentIntent = (i: AgentIntent) => {
     setAgentCtx(i.mode === "plan" ? { mode: "plan", threadId: i.threadId } : { mode: "implement", planId: i.planId })
-    setView("agent")
+    focusAgent()
   }
 
   const onAskAgentPrompt = (prompt: string) => {
-    setAgentCtx({ mode: "story" })
+    setAgentCtx({ mode: "build" })
     setAgentPrefill({ prompt, nonce: Date.now() })
-    setView("agent")
+    focusAgent()
   }
 
-  const openPassageInStoryMap = useCallback((targetStory: string, passageId: string) => {
-    const resolvedStory = targetStory || storyRelRef.current
-    if (targetStory && targetStory !== storyRelRef.current) {
-      setStoryRel(targetStory)
-    }
-    setSelectedId(passageId)
-    setStoryFocus({ storyRel: resolvedStory || undefined, id: passageId, nonce: Date.now() })
-    setView("story-map")
-  }, [])
+  const openPassageInStoryMap = useCallback(
+    (targetStory: string, passageId: string) => {
+      const resolvedStory = targetStory || storyRelRef.current
+      if (targetStory && targetStory !== storyRelRef.current) {
+        setStoryRel(targetStory)
+      }
+      setSelectedId(passageId)
+      setStoryFocus({ storyRel: resolvedStory || undefined, id: passageId, nonce: Date.now() })
+      navigateView("story-map")
+    },
+    [navigateView],
+  )
 
-  const openFrameInFramesView = useCallback((shotId: string, frame?: number) => {
-    setFrameFocus({ shotId, frame, nonce: Date.now() })
-    setView("frames")
-  }, [])
+  const openFrameInFramesView = useCallback(
+    (shotId: string, frame?: number) => {
+      setFrameFocus({ shotId, frame, nonce: Date.now() })
+      navigateView("frames")
+    },
+    [navigateView],
+  )
 
   const handleProjectUpdated = useCallback(
     (next: ProjectInfo, nextStoryRel?: string) => {
@@ -599,6 +657,66 @@ export function App() {
     },
     [applyProject],
   )
+
+  const handleWorktreeApplied = useCallback(() => {
+    void window.river.getProject().then(applyProject)
+    if (storyRelRef.current) void loadStory(storyRelRef.current)
+    setFramesTick((t) => t + 1)
+    setAssetsTick((t) => t + 1)
+    setPreviewReloadNonce((n) => n + 1)
+    setStoryStale(true)
+  }, [applyProject, loadStory])
+
+  const startRailResize = (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.preventDefault()
+    const startX = e.clientX
+    const startW = railWidth
+    setResizingRail(true)
+    const onMove = (ev: PointerEvent) => {
+      const next = Math.max(RAIL_MIN_W, Math.min(RAIL_MAX_W, startW + (startX - ev.clientX)))
+      setRailWidth(next)
+    }
+    const onUp = () => {
+      setResizingRail(false)
+      window.removeEventListener("pointermove", onMove)
+      window.removeEventListener("pointerup", onUp)
+    }
+    window.addEventListener("pointermove", onMove)
+    window.addEventListener("pointerup", onUp)
+  }
+
+  const openBoard = board ?? project?.board ?? "main"
+
+  const { activeContext, activeContextLabel } = useMemo(() => {
+    const lintErrors = story ? story.diagnostics.filter((d) => d.severity === "error").length : 0
+    const lintSummary = lintErrors > 0 ? `${lintErrors} lint error${lintErrors === 1 ? "" : "s"}` : undefined
+    const selectedPassage = story?.passages.find((p) => p.id === selectedId)
+    if (view === "story-map" || view === "paths" || view === "playtest") {
+      const ctx: ActiveContext = {
+        stage: "story",
+        ...(selectedId ? { selectedPassageId: selectedId } : {}),
+        ...(lintSummary ? { lintSummary } : {}),
+      }
+      const label = selectedPassage ? `Story · ${selectedPassage.name}` : story ? `Story · ${story.title}` : "Story"
+      return { activeContext: ctx, activeContextLabel: label }
+    }
+    if (view === "frames") {
+      const ctx: ActiveContext = {
+        stage: "game",
+        ...(frameFocus?.shotId ? { activeShotId: frameFocus.shotId } : {}),
+        ...(lintSummary ? { lintSummary } : {}),
+      }
+      const label = project?.hasWebPreview ? "Game · web-canvas" : `Game · ${project?.engine ?? "frames"}`
+      return { activeContext: ctx, activeContextLabel: label }
+    }
+    if (view === "assets") {
+      return { activeContext: { stage: "assets" } as ActiveContext, activeContextLabel: "Assets" }
+    }
+    if (view === "canvas") {
+      return { activeContext: { stage: "board" } as ActiveContext, activeContextLabel: `Board · ${openBoard}` }
+    }
+    return { activeContext: { stage: "agent" } as ActiveContext, activeContextLabel: "Agent" }
+  }, [view, story, selectedId, frameFocus, project, openBoard])
 
   if (project === undefined || (project && !project.error && board === null)) return <div className="boot" />
   if (project === null || project.error) {
@@ -621,10 +739,34 @@ export function App() {
     )
   }
 
-  const groups = [...new Set(NAV.map((n) => n.group))]
-  const openBoard = board ?? project.board
+  const showRail = agentRailOpen && view !== "agent"
+  const agentVisible = showRail || view === "agent"
+
+  const toggleAgentRail = () => {
+    if (view === "agent") {
+      navigateView(lastStageView === "agent" ? "story-map" : lastStageView)
+      setAgentRailOpen(true)
+    } else {
+      setAgentRailOpen((open) => !open)
+    }
+  }
+
+  const toggleExpandAgent = () => {
+    if (view === "agent") {
+      navigateView(lastStageView === "agent" ? "story-map" : lastStageView)
+      setAgentRailOpen(true)
+    } else {
+      setView("agent")
+    }
+  }
+
+  const isStageActive = (id: ViewId) => {
+    if (id === "story-map") return view === "story-map" || view === "paths" || view === "playtest"
+    return view === id
+  }
+
   return (
-    <div className="app">
+    <div className={cx("app", showRail && "has-agent-rail", resizingRail && "is-resizing-rail")}>
       <nav className="sidebar">
         <div className="brand">
           <RiverMark />
@@ -654,29 +796,43 @@ export function App() {
             + New
           </button>
         </div>
-        {groups.map((g) => (
-          <div key={g} className="nav-group">
-            <span className="nav-group-label">{g}</span>
-            {NAV.filter((n) => n.group === g).map((n) => (
-              <button key={n.id} className={cx("nav-item", view === n.id && "is-on")} onClick={() => setView(n.id)}>
-                {n.icon}
-                <span>{n.label}</span>
-                {n.id === "story-map" && story && story.diagnostics.some((d) => d.severity === "error") && <span className="nav-dot" title="Lint errors" />}
-                {n.id === "agent" && agent.pendingApprovals > 0 && view !== "agent" ? (
-                  <span
-                    className="nav-badge"
-                    data-pending-approvals={agent.pendingApprovals}
-                    title={`${agent.pendingApprovals} pending approval${agent.pendingApprovals === 1 ? "" : "s"}`}
-                  >
-                    {agent.pendingApprovals}
-                  </span>
-                ) : (
-                  n.id === "agent" && agent.running && <span className="nav-pulse" title="Agent working" />
-                )}
-              </button>
-            ))}
-          </div>
-        ))}
+
+        <button
+          type="button"
+          className={cx("nav-item nav-agent-toggle", agentVisible && "is-on")}
+          data-action="toggle-agent-rail"
+          onClick={toggleAgentRail}
+          title={agentVisible ? "Collapse Agent Rail" : "Open Agent Rail"}
+        >
+          <svg viewBox="0 0 16 16" aria-hidden>
+            <path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z" />
+            <path d="M5.5 7h5" />
+          </svg>
+          <span>Agent</span>
+          {agent.pendingApprovals > 0 && !agentVisible ? (
+            <span
+              className="nav-badge"
+              data-pending-approvals={agent.pendingApprovals}
+              title={`${agent.pendingApprovals} pending approval${agent.pendingApprovals === 1 ? "" : "s"}`}
+            >
+              {agent.pendingApprovals}
+            </span>
+          ) : (
+            agent.running && <span className="nav-pulse" title="Agent working" />
+          )}
+        </button>
+
+        <div className="nav-group">
+          <span className="nav-group-label">Studio</span>
+          {NAV.map((n) => (
+            <button key={n.id} className={cx("nav-item", isStageActive(n.id) && "is-on")} onClick={() => navigateView(n.id)}>
+              {n.icon}
+              <span>{n.label}</span>
+              {n.id === "story-map" && story && story.diagnostics.some((d) => d.severity === "error") && <span className="nav-dot" title="Lint errors" />}
+            </button>
+          ))}
+        </div>
+
         <div className="sidebar-foot">
           <button className="nav-item" onClick={() => setSettingsOpen(true)}>
             <svg viewBox="0 0 16 16" aria-hidden>
@@ -707,19 +863,22 @@ export function App() {
           setPlayStartedNonce={setPlayStartedNonce}
           storyStale={storyStale}
           setStoryStale={setStoryStale}
+          previewReloadNonce={previewReloadNonce}
+          onAutoExported={() => setPreviewReloadNonce((n) => n + 1)}
           onPlayFrom={(name) => {
             setPlayReq((r) => ({ from: name, nonce: r.nonce + 1 }))
             setStoryStale(false)
-            setView("playtest")
+            navigateView("playtest")
           }}
           onEditPassage={(passageId) => openPassageInStoryMap(storyRel, passageId)}
           onOpenPassage={openPassageInStoryMap}
           onOpenFrame={openFrameInFramesView}
-          onOpenAssets={() => setView("assets")}
+          onOpenAssets={() => navigateView("assets")}
           onProjectUpdated={handleProjectUpdated}
           onAskAgentPrompt={onAskAgentPrompt}
           storyFocus={storyFocus}
           frameFocus={frameFocus}
+          assetsFocus={assetsFocus}
           agentPrefill={agentPrefill}
           openBoard={openBoard}
           setBoard={setBoard}
@@ -729,7 +888,7 @@ export function App() {
           framesTick={framesTick}
           assetsTick={assetsTick}
           onAgentIntent={onAgentIntent}
-          onOpenBoard={() => setView("canvas")}
+          onOpenBoard={() => navigateView("canvas")}
           imageStatus={imageStatus}
           onOpenSettings={() => setSettingsOpen(true)}
           agent={agent}
@@ -737,8 +896,44 @@ export function App() {
           setAgentStatus={setAgentStatus}
           agentCtx={agentCtx}
           setAgentCtx={setAgentCtx}
+          activeContext={activeContext}
+          activeContextLabel={activeContextLabel}
+          onToggleExpandAgent={toggleExpandAgent}
+          onWorktreeApplied={handleWorktreeApplied}
+          followAgent={followAgent}
+          onToggleFollowAgent={() => setFollowAgent((v) => !v)}
         />
       </div>
+      {showRail && (
+        <aside className="agent-rail" style={{ width: railWidth }} aria-label="Agent rail">
+          <div
+            className="agent-resizer"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize Agent Rail"
+            onPointerDown={startRailResize}
+          />
+          <AgentView
+            compact
+            active
+            session={agent}
+            status={agentStatus}
+            onStatus={setAgentStatus}
+            ctx={agentCtx}
+            setCtx={setAgentCtx}
+            storyRel={storyRel || undefined}
+            activeContext={activeContext}
+            followAgent={followAgent}
+            onToggleFollowAgent={onToggleFollowAgent}
+            activeContextLabel={activeContextLabel}
+            prefill={agentPrefill}
+            onSettings={() => setSettingsOpen(true)}
+            onToggleExpand={toggleExpandAgent}
+            onCloseRail={() => setAgentRailOpen(false)}
+            onWorktreeApplied={handleWorktreeApplied}
+          />
+        </aside>
+      )}
       {settingsOpen && (
         <SettingsDialog
           status={agentStatus}
@@ -766,6 +961,7 @@ export function App() {
             if (storyRelRef.current) void loadStory(storyRelRef.current)
             setFramesTick((t) => t + 1)
             setAssetsTick((t) => t + 1)
+            setPreviewReloadNonce((n) => n + 1)
             setStoryStale(true)
           }}
           onClose={() => setProjectDrawerOpen(false)}
