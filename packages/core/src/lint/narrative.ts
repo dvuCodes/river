@@ -2,6 +2,7 @@
  * Narrative craft checks, a pacing summary and table-read transcripts. These are advice for the writer, apart from
  * `lint` (which decides whether a story can be exported): every diagnostic here is "info" or "warn".
  */
+import { extractStoryAudioCues, hasAudioCue, type AudioManifest } from "../audio/audio"
 import { createPlaytest, type Playtest } from "../play/playtest"
 import type { CopyBudget } from "../project/types"
 import { costCond } from "../story/choice"
@@ -19,15 +20,28 @@ export interface NarrativeLintOptions {
   copyBudgets?: Record<string, CopyBudget>
   /** Shot ids from the manifest. When given, a `@shot` naming another id is reported (unknown-shot). */
   shotIds?: readonly string[]
+  /**
+   * Known audio cues from `audio/cues.json` (an `AudioManifest`) or a set/list of cue names.
+   * When given, any `@cue sfx|vo|music <name>` or `@meta music="<name>"` missing from it is reported (`missing-audio-cue`).
+   */
+  audioCues?: AudioManifest | ReadonlySet<string> | readonly string[]
 }
 
-function condVars(c: Cond | undefined, out: Set<string>): void {
+function condVars(c: Cond | undefined, out: Set<string>, schema?: StateSchema): void {
   if (!c) return
   switch (c.kind) {
-    case "cmp": out.add(c.variable); break
+    case "cmp":
+      out.add(c.variable)
+      if (typeof c.value === "string" && schema && (schema[c.variable]?.type === "number" || schema[c.variable]?.type === "int") && schema[c.value]) {
+        out.add(c.value)
+      }
+      break
+    case "has":
+      out.add(c.variable)
+      break
     case "and":
-    case "or": c.terms.forEach((t) => condVars(t, out)); break
-    case "not": condVars(c.term, out); break
+    case "or": c.terms.forEach((t) => condVars(t, out, schema)); break
+    case "not": condVars(c.term, out, schema); break
     case "visit": break
   }
 }
@@ -41,7 +55,11 @@ function longestText(nodes: TemplateNode[], state: GameState): string {
   for (const n of nodes) {
     switch (n.kind) {
       case "text": out += n.text; break
-      case "var": out += n.name in state ? String(state[n.name]) : `{${n.name}}`; break
+      case "var": {
+        const val = state[n.name]
+        out += n.name in state ? (Array.isArray(val) ? val.join(", ") : String(val)) : `{${n.name}}`
+        break
+      }
       case "when": {
         const a = longestText(n.then, state)
         const b = n.else ? longestText(n.else, state) : ""
@@ -94,14 +112,14 @@ export function lintNarrative(story: Story, schema: StateSchema, opts?: Narrativ
   const read = new Set<string>()
   const written = new Map<string, Passage>()
   for (const p of passages) {
-    condVars(p.when, read)
+    condVars(p.when, read, schema)
     for (const e of p.onEnter) if (!written.has(e.variable)) written.set(e.variable, p)
     const refs = templateRefs(prose(p))
-    refs.conds.forEach((c) => condVars(c, read))
+    refs.conds.forEach((c) => condVars(c, read, schema))
     refs.variables.forEach((v) => read.add(v))
     for (const c of p.choices) {
-      condVars(c.when, read)
-      condVars(costCond(c), read)
+      condVars(c.when, read, schema)
+      condVars(costCond(c), read, schema)
       for (const e of [...c.cost, ...c.set]) if (!written.has(e.variable)) written.set(e.variable, p)
     }
   }
@@ -181,6 +199,16 @@ export function lintNarrative(story: Story, schema: StateSchema, opts?: Narrativ
     for (const p of passages) {
       if (p.shot !== undefined && !known.has(p.shot)) {
         add("warn", "unknown-shot", `${p.name}: @shot ${p.shot} is not a shot in the manifest${opts.shotIds.length > 0 ? ` (shots: ${opts.shotIds.join(", ")})` : ""}`, p)
+      }
+    }
+  }
+
+  // missing-audio-cue
+  if (opts?.audioCues) {
+    for (const cue of extractStoryAudioCues(story)) {
+      if (!hasAudioCue(opts.audioCues, cue)) {
+        const p = index.byId.get(cue.passageId)
+        add("warn", "missing-audio-cue", `${p?.name ?? cue.passageId}: audio ${cue.kind} cue "${cue.name}" is not defined in audio/cues.json`, p, cue.span)
       }
     }
   }
