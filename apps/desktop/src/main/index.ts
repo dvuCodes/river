@@ -58,7 +58,13 @@ function createWindow(): BrowserWindow {
       backgroundThrottling: !isSmoke,
     },
   })
-  w.once("ready-to-show", () => w.show())
+  const showWindow = () => {
+    if (w.isDestroyed()) return
+    if (!w.isVisible()) w.show()
+    if (!isSmoke) w.focus()
+  }
+  w.once("ready-to-show", showWindow)
+  w.webContents.once("did-finish-load", showWindow)
   // River is one page: no link or script may take the window elsewhere or open another one.
   w.webContents.on("will-navigate", (e) => {
     if (e.url !== w.webContents.getURL()) e.preventDefault()
