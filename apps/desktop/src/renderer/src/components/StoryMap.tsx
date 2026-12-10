@@ -268,9 +268,21 @@ function MapInner(props: StoryMapProps) {
   // Fit once the cards have real sizes. In xyflow v13 a numeric padding is pixels, not a fraction.
   const measured = useNodesInitialized()
   const fittedFor = useRef<string | null>(null)
+  const centeredNonce = useRef<number | null>(null)
   useEffect(() => {
     if (!measured || fittedFor.current === story.file) return
     fittedFor.current = story.file
+    if (focus && centeredNonce.current !== focus.nonce) {
+      const pos = positions.current[focus.id]
+      const p = story.passages.find((q) => q.id === focus.id)
+      if (pos && p) {
+        centeredNonce.current = focus.nonce
+        void Promise.resolve(
+          flow.setCenter(pos[0] + NODE_W / 2, pos[1] + estimateHeight(p) / 2, { zoom: Math.max(flow.getZoom(), 0.9), duration: 300 }),
+        ).then(() => onReady?.())
+        return
+      }
+    }
     void Promise.resolve(flow.fitView({ padding: { top: 40, bottom: 56, left: 40, right: 40 }, maxZoom: 1.15 })).then(() => onReady?.())
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [measured, story.file])
@@ -290,13 +302,15 @@ function MapInner(props: StoryMapProps) {
   )
 
   useEffect(() => {
-    if (!focus) return
+    if (!focus || !measured || fittedFor.current !== story.file) return
+    if (centeredNonce.current === focus.nonce) return
     const pos = positions.current[focus.id]
     const p = story.passages.find((q) => q.id === focus.id)
     if (!pos || !p) return
+    centeredNonce.current = focus.nonce
     void flow.setCenter(pos[0] + NODE_W / 2, pos[1] + estimateHeight(p) / 2, { zoom: Math.max(flow.getZoom(), 0.9), duration: 300 })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focus?.nonce])
+  }, [focus?.nonce, measured, story.file])
 
   return (
     <ReactFlow

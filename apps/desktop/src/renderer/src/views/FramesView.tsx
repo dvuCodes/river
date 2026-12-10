@@ -659,9 +659,12 @@ export function FramesView(props: {
   }, [tick, localTick])
   useSmokeReady("frames", active && (data !== null || error !== null))
 
+  const lastFocusNonceRef = useRef<number | null>(null)
   useEffect(() => {
     if (!focusShot || !data) return
+    if (lastFocusNonceRef.current === focusShot.nonce) return
     if (!data.shots.some((s) => s.id === focusShot.shotId)) return
+    lastFocusNonceRef.current = focusShot.nonce
     setShotId(focusShot.shotId)
     setA(0)
     setB(1)

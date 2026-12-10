@@ -588,7 +588,7 @@ export function StoryMapView(props: {
   onProjectUpdated?(project: ProjectInfo, nextStoryRel?: string): void
   onAskAgent?(prompt: string): void
   onPlayFrom(name: string): void
-  externalFocus?: { id: string; nonce: number } | undefined
+  externalFocus?: { storyRel?: string | undefined; id: string; nonce: number } | undefined
   /** The canvas board that pins go to. */
   board: string
   /** river.json has a checkData command: show the Check data button. */
@@ -621,11 +621,17 @@ export function StoryMapView(props: {
   const pendingMoves = useRef<{ rel: string; positions: Record<string, [number, number]> } | null>(null)
   useSmokeReady("story-map", active && mapReady && Boolean(story))
 
+  const lastExternalFocusRef = useRef<number | null>(null)
   useEffect(() => {
     if (!externalFocus || !story) return
+    if (lastExternalFocusRef.current === externalFocus.nonce) return
+    if (externalFocus.storyRel && story.file !== externalFocus.storyRel && storyRel !== externalFocus.storyRel) return
+    if (externalFocus.storyRel && story.file !== externalFocus.storyRel) return
     if (!story.passages.some((p) => p.id === externalFocus.id)) return
-    setFocus(externalFocus)
-  }, [externalFocus, story])
+    lastExternalFocusRef.current = externalFocus.nonce
+    setQaOpen(false)
+    setFocus({ id: externalFocus.id, nonce: externalFocus.nonce })
+  }, [externalFocus, story, storyRel])
 
   const selected = story?.passages.find((p) => p.id === selectedId)
   const goto = (id: string) => {

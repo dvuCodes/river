@@ -157,7 +157,7 @@ function ProjectViewHost(props: {
   onOpenAssets(): void
   onProjectUpdated(project: ProjectInfo, nextStoryRel?: string): void
   onAskAgentPrompt(prompt: string): void
-  storyFocus?: { id: string; nonce: number } | undefined
+  storyFocus?: { storyRel?: string | undefined; id: string; nonce: number } | undefined
   frameFocus?: { shotId: string; frame?: number | undefined; nonce: number } | undefined
   agentPrefill?: { prompt: string; nonce: number } | undefined
   openBoard: string
@@ -222,6 +222,7 @@ function ProjectViewHost(props: {
     setAgentCtx,
   } = props
   const [visited, setVisited] = useState<ReadonlySet<ViewId>>(() => new Set([view]))
+  const [emptyStoryErr, setEmptyStoryErr] = useState<string | null>(null)
   useEffect(() => {
     setVisited((cur) => (cur.has(view) ? cur : new Set(cur).add(view)))
   }, [view])
@@ -236,11 +237,16 @@ function ProjectViewHost(props: {
         <div className="empty-state">
           <h2>No stories</h2>
           <p>Create a new .twee story or import a Twine HTML story to get started.</p>
+          {emptyStoryErr && <p className="err-note">{emptyStoryErr}</p>}
           <div className="welcome-actions">
             <button
               className="btn btn-primary"
               onClick={() => {
-                void window.river.createStory("main.twee", project.name).then((res) => onProjectUpdated(res.project, res.rel))
+                setEmptyStoryErr(null)
+                void window.river
+                  .createStory("main.twee", project.name)
+                  .then((res) => onProjectUpdated(res.project, res.rel))
+                  .catch((err) => setEmptyStoryErr(errorText(err)))
               }}
             >
               + New story
@@ -248,9 +254,13 @@ function ProjectViewHost(props: {
             <button
               className="btn"
               onClick={() => {
-                void window.river.importTwine().then((res) => {
-                  if (res && res.imported[0]) onProjectUpdated(res.project, res.imported[0])
-                })
+                setEmptyStoryErr(null)
+                void window.river
+                  .importTwine()
+                  .then((res) => {
+                    if (res && res.imported[0]) onProjectUpdated(res.project, res.imported[0])
+                  })
+                  .catch((err) => setEmptyStoryErr(errorText(err)))
               }}
             >
               Import Twine
@@ -397,7 +407,7 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [newProjectOpen, setNewProjectOpen] = useState(false)
   const [projectDrawerOpen, setProjectDrawerOpen] = useState(false)
-  const [storyFocus, setStoryFocus] = useState<{ id: string; nonce: number } | undefined>()
+  const [storyFocus, setStoryFocus] = useState<{ storyRel?: string | undefined; id: string; nonce: number } | undefined>()
   const [frameFocus, setFrameFocus] = useState<{ shotId: string; frame?: number | undefined; nonce: number } | undefined>()
   const [agentPrefill, setAgentPrefill] = useState<{ prompt: string; nonce: number } | undefined>()
   const [board, setBoard] = useState<string | null>(null)
@@ -422,6 +432,9 @@ export function App() {
           setPlayStartedNonce(null)
           setStoryStale(false)
           setSelectedId(undefined)
+          setStoryFocus(undefined)
+          setFrameFocus(undefined)
+          setAgentPrefill(undefined)
           setAgentCtx({ mode: "story" })
           setBoard(null)
           agentReset()
@@ -440,6 +453,9 @@ export function App() {
         setPlayStartedNonce(null)
         setStoryStale(false)
         setSelectedId(undefined)
+        setStoryFocus(undefined)
+        setFrameFocus(undefined)
+        setAgentPrefill(undefined)
         setAgentCtx({ mode: "story" })
         agentReset()
       } else {
@@ -515,10 +531,15 @@ export function App() {
   }, [])
 
   const projectRoot = project && !project.error ? project.root : null
+  const prevStoryRelRef = useRef(storyRel)
   useEffect(() => {
     setStory(null)
     setPlaySnap(null)
     setStoryStale(false)
+    if (prevStoryRelRef.current !== storyRel) {
+      prevStoryRelRef.current = storyRel
+      setPlayReq((r) => (r.from !== undefined ? { nonce: r.nonce + 1 } : r))
+    }
     if (projectRoot && storyRel) void loadStory(storyRel, projectRoot)
   }, [projectRoot, storyRel, loadStory])
 
@@ -557,11 +578,12 @@ export function App() {
   }
 
   const openPassageInStoryMap = useCallback((targetStory: string, passageId: string) => {
+    const resolvedStory = targetStory || storyRelRef.current
     if (targetStory && targetStory !== storyRelRef.current) {
       setStoryRel(targetStory)
     }
     setSelectedId(passageId)
-    setStoryFocus({ id: passageId, nonce: Date.now() })
+    setStoryFocus({ storyRel: resolvedStory || undefined, id: passageId, nonce: Date.now() })
     setView("story-map")
   }, [])
 
