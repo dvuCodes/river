@@ -12,7 +12,7 @@ pnpm -C ../river river lint .
 pnpm -C ../river river paths . --summary
 ```
 
-Every command takes the folder the same way: `river <command> [dir]`, and `river <command> <subcommand> [dir]` for `frames`, `captures`, `board`, `card`, `mark` and `job`. `river --help` lists them.
+Every command takes the folder the same way: `river <command> [dir]`, and `river <command> <subcommand> [dir]` for `frames`, `captures`, `checkpoints`, `godot`, `voice`, `i18n`, `board`, `card`, `mark`, `job`, `write-job`, `asset-job` and `asset`. `river --help` lists them.
 
 ## The files
 
@@ -54,9 +54,28 @@ Add this to `.gitignore`:
   "editable": ["data/**", "tools/shots/**"],
   "checkData": "node tools/check_story.mjs",
   "copyBudgets": {
-    "passageMaxWords": 120,
-    "choiceMaxWords": 10,
-    "hintMaxWords": 12
+    "*": { "titleChars": 40, "bodyChars": 400, "bodyLines": 8, "choiceLabelChars": 36, "hintChars": 60 },
+    "encounter": { "bodyChars": 280, "bodyLines": 6 }
+  },
+  "imageGen": {
+    "provider": "gemini",
+    "model": "gemini-nano-banana-3",
+    "assetsDir": "assets/generated",
+    "aspectRatio": "1:1",
+    "size": "1K",
+    "background": "transparent",
+    "format": "png",
+    "category": "sprite",
+    "count": 3,
+    "stylePrompt": "hand-painted 2D storybook illustration",
+    "palette": ["#2b3a42", "#f2d398", "#d96b43"],
+    "outlineColor": "#1d2328",
+    "sceneEffects": {
+      "lighting": "warm-sunset",
+      "shadows": "soft",
+      "reflections": "none",
+      "surfaceConformance": false
+    }
   },
   "shots": [
     { "id": "title_screen", "scene": "res://scenes/title.tscn", "setup": "res://tools/shots/title_screen.gd", "count": 1, "note": "the logo settles" },
@@ -79,7 +98,8 @@ Add this to `.gitignore`:
 | `adapter.godot.batchScript` | The script that captures many shots in one Godot run. Default: River's bundled `batch_capture.gd`, so you add nothing. |
 | `editable` | Globs a change plan may name for the implementer to edit. Default `["data/**", "tools/shots/**"]`. |
 | `checkData` | Optional. A command River runs to compare the story with your game's own data (see below). |
-| `copyBudgets` | Optional. Word-count limits checked by `river lint` (`passageMaxWords`, `choiceMaxWords`, `hintMaxWords`). |
+| `copyBudgets` | Optional. Map of passage tag (or `"*"` for every passage) to character and line limits (`titleChars`, `bodyChars`, `bodyLines`, `choiceLabelChars`, `hintChars`) checked by narrative lint (`copy-budget-exceeded`). When several tags apply, the smallest limit wins. |
+| `imageGen` | Optional. Defaults for AI image asset generation: `provider`, `model`, `assetsDir`, `aspectRatio` (`"1:1"`, `"16:9"`, `"9:16"`, `"4:3"`, `"3:4"`, `"3:2"`, `"2:3"`), `size` (`"1K"`, `"2K"`, `"4K"`), `background` (`"transparent"`, `"opaque"`, `"auto"`), `format` (`"png"`, `"svg"`, `"webp"`, `"jpeg"`), `category` (`"sprite"`, `"sprite-sheet"`, `"tileset"`, `"prop"`, `"backdrop"`, `"fx"`, `"ui"`), `count` (`1`–`5`), `stylePrompt`, `palette` (hex colors), `outlineColor`, `fontFamily`, `typographyStyle`, and `sceneEffects` (`lighting`, `shadows`, `reflections`, `surfaceConformance`, `atmosphere`). |
 | `shots` | The frames River can capture (see below). |
 
 Values in `adapter` can use `$NAME` or `${NAME}` for environment variables.
@@ -144,7 +164,7 @@ godot --path <project> --disable-vsync -s <batchScript> -- --manifest=<tmp>/batc
 
 This uses River's bundled runner, not your `capture.gd` or `capture_frames.gd`; set `adapter.godot.batchScript` to use your own script instead. The manifest is a JSON array of `{ "id", "scene", "setup", "outDir", "count", "ticks" }` (`setup` is `""` when the shot has none). The bundled `batch_capture.gd` loads each scene in turn, runs its setup, saves frames the way `capture.gd` (30 frames, then one still) and `capture_frames.gd` (10 frames, then `count` frames `ticks` hand-stepped ticks apart) do, and frees the scene before the next shot. Any load, setup or save error exits with code 1, naming the shot. The run may take the sum of the shots' `timeoutS` (at least 60 s). Every shot must write at least one `frame_NN.png`.
 
-**Another engine: a command adapter.** Set `"engine"` to an id other than `"godot"` (for example `"command"` or `"unity"`) and give `adapter.<id>.command` in `river.json`; River runs it once per shot from `adapter.<id>.cwd` (default the root), with `RIVER_PROJECT_ROOT`, `RIVER_SHOT_ID`, `RIVER_SCENE`, `RIVER_SETUP`, `RIVER_COUNT`, `RIVER_TICKS` and `RIVER_OUT_DIR` set (and usable as `$VAR` in the command). It must write `frame_00.png`, `frame_01.png`, ... into `RIVER_OUT_DIR`. Add `adapter.<id>.batchCommand` to capture many shots in one run: it gets `RIVER_PROJECT_ROOT` and `RIVER_BATCH_MANIFEST`, a file in the manifest format above. `adapter.<id>.timeoutS` replaces each shot's timeout for `command`, and is the whole run's timeout for `batchCommand`.
+**Another engine: a command adapter.** Set `"engine"` to an id other than `"godot"` (for example `"command"` or `"unity"`) and give `adapter.<id>.command` in `river.json`; River runs it once per shot from `adapter.<id>.cwd` (default the root), with `RIVER_PROJECT_ROOT`, `RIVER_SHOT_ID`, `RIVER_SCENE`, `RIVER_SETUP`, `RIVER_COUNT`, `RIVER_TICKS` and `RIVER_OUT_DIR` set (and usable as `$VAR` in the command). It must write `frame_00.png`, `frame_01.png`, ... into `RIVER_OUT_DIR`. Add `adapter.<id>.batchCommand` to capture many shots in one run: it gets `RIVER_PROJECT_ROOT` and `RIVER_BATCH_MANIFEST`, a file in the manifest format above. `adapter.<id>.timeoutS` replaces each shot's timeout for `command` and scales to `timeoutS * items.length` for `batchCommand`; set `adapter.<id>.batchTimeoutS` to override the total timeout for `batchCommand` (when neither is set, `batchCommand` uses the sum of the shots' timeouts).
 
 ## Godot runtime (`addons/river/`)
 
@@ -183,7 +203,7 @@ Key runtime APIs:
 - **`RiverRunner` storylets**: `storylets()` lists each `[storylet]` passage as `{ id, passage, open, weight, priority, cooldown_left }`. `draw_storylet(rng = null)` draws one open storylet (highest `priority` first, then at random by `weight`, from `rng` or the global RNG), enters it, starts its cooldown and returns the passage, or `{}` when none is open. Pass a seeded `RandomNumberGenerator` for repeatable draws, or `draw_storylet(null, roll)` with a fixed `roll` in [0, 1) to replay one exact draw.
 - **`@auto` interrupts**: `choose()` starts them by itself, as described under Story rules; nothing to call.
 - **`RiverRunner` text & evaluation**: `render_text(raw)` (evaluates `{var}`, `{when ...}`, `{once:}`, `{cycle:}`, `{shuffle:}`), `get_blocks()` (rendered dialogue/narration blocks), `eval_cond(cond)`, `apply_effects(state, effects)`.
-- **Signals**: `passage_entered(passage_id, passage)`, `choice_taken(passage_id, choice_index, choice)`, `cue_triggered(name, args)`, `state_changed(variable, old_value, new_value)`, `story_ended(passage_id, ending)`, `storylet_drawn(passage_id)`.
+- **Signals**: `passage_entered(passage_id, passage)`, `choice_taken(passage_id, choice_index, choice)`, `cue_triggered(name, args)`, `state_changed(variable, old_value, new_value)`, `story_ended(passage_id, ending)`, `storylet_drawn(passage_id)`, `cross_story_requested(story_id, passage_id)`.
 - **Save / load**: serialize `runner.to_dict()` with `JSON.stringify(...)`, and restore later with `runner.from_dict(saved_dict, story)`. History, visits, `@once` choices, active interrupt `@return` targets, the turn count and storylet cooldowns round-trip cleanly. Older saves without a turn or cooldowns load as turn 0 with none.
 
 ## Check the story against the game's data
@@ -248,7 +268,7 @@ Choice rules:
 
 Conditions: `a >= 1`, `a == 2`, `mood == CALM`, `rainy`, `not rainy`, `visited(pond)`, `visits(pond) >= 2`, `a > 1 and (b < 2 or c != 3)`. Effects: `a = 5`, `a += 1`, `a -= 1`, `a *= 0.5`, `a /= 2`, `mood = EXCITED`, `rainy = true`.
 
-**Dialogue lines.** Prefix a line with `Speaker: text` or `Speaker [mood]: text` to emit structured dialogue blocks (`{ "kind": "dialogue", "speaker": "...", "mood": "...", "text": "..." }`) alongside narration blocks. `RiverRunner.get_blocks()` renders every block through `render_text()`.
+**Dialogue lines & structured prose.** Write `Speaker [mood]: text` (quotes optional) or `Speaker: "text"` (quoted speech with straight `"..."` or curly `“...”` quotes) to emit structured dialogue blocks (`{ "kind": "dialogue", "speaker": "...", "mood": "...", "text": "..." }`). A bare colon without `[mood]` or quotes (such as `Note: the gate is shut.`) stays a narration block. Standalone `@cue name [args]` lines emit `{ "kind": "cue", "name": "...", "args": "..." }` blocks, and `...` or `…` lines emit `{ "kind": "beat" }` blocks. `RiverRunner.get_blocks()` renders every block through `render_text()`.
 
 **Inline reactive text.** Prose and dialogue lines can embed templates evaluated on the current state and passage visit count:
 
@@ -260,7 +280,11 @@ Conditions: `a >= 1`, `a == 2`, `mood == CALM`, `rainy`, `not rainy`, `visited(p
 | `{cycle: A \| B \| C}` | Cycles through options on each visit (`(visits - 1) % n`). |
 | `{shuffle: A \| B \| C}` | Picks one option from the list for the current visit. |
 
-**Voice guide & copy budgets.** Add `.river/voice.md` to document tone, character voices, and phrasing rules for writers and agents. Set `copyBudgets` in `river.json` (`passageMaxWords`, `choiceMaxWords`, `hintMaxWords`) so `river lint` flags overly long passages, labels, or hints.
+**Voice guide & copy budgets.** Add `.river/voice.md` to document tone, character voices, and phrasing rules for writers and agents. Set `copyBudgets` in `river.json` as a map from passage tag (or `"*"` for all passages) to `{ titleChars, bodyChars, bodyLines, choiceLabelChars, hintChars }` so narrative lint flags overly long titles, bodies (measured at the longest template variant), choice labels, or hints.
+
+**Cross-story links.** In multi-file workspaces, link across stories with `[[Label->story::passage]]` (or `[[story::passage]]`), where `story` matches the target story's id, relative file path, or title. Workspace lint validates cross-story targets (reporting `broken-cross-link` when missing) and counts cross-story reachability. In Godot, taking a cross-story choice applies its `@cost`, `@set`, `@cue`, and `@once` rules, then emits `cross_story_requested(story_id, passage_id)` so your game can load and start the target story at `passage_id`.
+
+**Localization (`#line:<id>`).** Tag prose lines with Yarn-Spinner-style `#line:<id>` suffixes (for example `Ducks. Many ducks. #line:a1b2c3d4`) to keep translation keys stable across edits. Run `river i18n tag [dir] [--story rel]` to assign deterministic 8-character SHA-256 `#line:<id>` tags to every untagged prose line, and `river i18n extract [dir] [--story rel] [--format csv|po|json] [--out file]` to extract passage titles, prose lines (with speaker and mood metadata), choice labels, and hints.
 
 **When a choice is open.** Its `@when` holds, every `@cost` can be paid, and the target passage's `@when` holds on the state after the choice's `@cost` and `@set`. `river play`, `paths`, `lint` and the export all use this one rule. `play` shows a closed choice dimmed with the reason; the game decides whether to hide it or grey it out.
 
@@ -305,6 +329,8 @@ river lint .                 # problems, then checkData
 river paths . --summary      # routes by ending; drop --summary for every route with its choices and conditions
 river play .                 # n: choose, !n: start an interrupt, :set var value, :state, :undo, :quit
 river export .               # write stories/export/<story>.json
+river i18n tag .             # add deterministic #line:<id> tags to untagged prose lines
+river i18n extract . --format po --out strings.po  # extract strings as csv, po, or json
 river board show .           # the storyboard as agents read it
 ```
 
