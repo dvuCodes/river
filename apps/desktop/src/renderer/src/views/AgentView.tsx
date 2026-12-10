@@ -166,6 +166,7 @@ export type AgentSession = ReturnType<typeof useAgentSession>
 
 const MODE_INFO: Record<ChatMode, { label: string; blurb: string }> = {
   story: { label: "Story", blurb: "Drafts and edits passages. Every write asks you first, and the turn starts with a git checkpoint." },
+  build: { label: "Build", blurb: "Creates and edits game files, state schema, manifest, assets, and exports inside editable globs with a git checkpoint." },
   plan: { label: "Plan", blurb: "Read-only on game files. Answers a review thread with a draft change plan for you to approve." },
   implement: { label: "Implement", blurb: "Runs an approved plan. It may edit only the files the plan names, then recaptures its shots." },
 }
