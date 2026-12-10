@@ -435,6 +435,19 @@ input[type="checkbox"] {
   min-height: 0;
   background: var(--canvas);
 }
+.view-stack {
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+.view-slot {
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+.view-slot.is-hidden {
+  display: none;
+}
 .view {
   display: grid;
   grid-template-rows: auto 1fr;

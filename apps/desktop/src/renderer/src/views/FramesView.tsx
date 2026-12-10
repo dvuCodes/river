@@ -557,8 +557,8 @@ function PlanCard(props: { plan: ChangePlan; onAgent(i: AgentIntent): void; onCh
   )
 }
 
-export function FramesView(props: { tick: number; board: string; onAgent(i: AgentIntent): void; onOpenBoard(): void }) {
-  const { tick, board, onAgent } = props
+export function FramesView(props: { tick: number; board: string; onAgent(i: AgentIntent): void; onOpenBoard(): void; active?: boolean }) {
+  const { tick, board, onAgent, active = true } = props
   const [data, setData] = useState<FramesDTO | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [shotId, setShotId] = useState<string | undefined>()
@@ -592,7 +592,7 @@ export function FramesView(props: { tick: number; board: string; onAgent(i: Agen
       live = false
     }
   }, [tick, localTick])
-  useSmokeReady("frames", data !== null || error !== null)
+  useSmokeReady("frames", active && (data !== null || error !== null))
 
   const refresh = () => setLocalTick((t) => t + 1)
   const shot: ShotDTO | undefined = data?.shots.find((s) => s.id === shotId)
@@ -617,10 +617,13 @@ export function FramesView(props: { tick: number; board: string; onAgent(i: Agen
     if (frameCount <= 1) setPlaying(false)
   }, [frameCount])
   useEffect(() => {
-    if (!playing || frameCount <= 1) return
+    if (!active) setPlaying(false)
+  }, [active])
+  useEffect(() => {
+    if (!playing || !active || frameCount <= 1) return
     const id = window.setInterval(() => setFrame((f) => stepFrame(f, frameCount, 1)), 1000 / fps)
     return () => window.clearInterval(id)
-  }, [playing, fps, frameCount])
+  }, [playing, active, fps, frameCount])
   // Decode every frame ahead of a loop, so the first pass does not stutter on image loads.
   const preload = frameCount > 1 ? [...(capA?.urls ?? []), ...(compare ? (capB?.urls ?? []) : [])].join("\n") : ""
   useEffect(() => {
@@ -628,7 +631,7 @@ export function FramesView(props: { tick: number; board: string; onAgent(i: Agen
   }, [preload])
   // Space plays or pauses, the arrows step a frame (and pause), unless a field has the keyboard.
   useEffect(() => {
-    if (frameCount <= 1) return
+    if (!active || frameCount <= 1) return
     const free = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return false
       const t = e.target instanceof HTMLElement ? e.target : null
@@ -656,7 +659,7 @@ export function FramesView(props: { tick: number; board: string; onAgent(i: Agen
       window.removeEventListener("keydown", onKey)
       window.removeEventListener("keyup", onKeyUp)
     }
-  }, [frameCount])
+  }, [active, frameCount])
   const flipbook = frameCount > 1 && (
     <FlipbookBar
       frame={frame}

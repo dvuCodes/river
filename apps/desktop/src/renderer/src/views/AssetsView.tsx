@@ -184,8 +184,9 @@ export function AssetsView(props: {
   imageStatus: ImageGenStatus | null
   onOpenSettings(): void
   onOpenBoard(): void
+  active?: boolean
 }) {
-  const { board, imageStatus, onOpenSettings, onOpenBoard } = props
+  const { board, imageStatus, onOpenSettings, onOpenBoard, active = true } = props
   const [sessions, setSessions] = useState<AssetStudioSessionDTO[]>([])
   const [projectFiles, setProjectFiles] = useState<ProjectAssetFileDTO[]>([])
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
@@ -284,7 +285,7 @@ export function AssetsView(props: {
     void refreshData()
   }, [refreshData])
 
-  useSmokeReady("assets", !loadingList)
+  useSmokeReady("assets", active && !loadingList)
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeSessionId) ?? null,

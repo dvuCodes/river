@@ -182,10 +182,13 @@ interface CanvasProps {
   onTheme(t: CanvasTheme): void
   imageStatus: ImageGenStatus | null
   onOpenSettings(): void
+  active?: boolean
 }
 
 function CanvasInner(props: CanvasProps) {
-  const { board } = props
+  const { board, active = true } = props
+  const activeRef = useRef(active)
+  activeRef.current = active
   const flow = useReactFlow<BoardNode, LinkEdgeType>()
   const [state, setState] = useState<BoardState | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -432,7 +435,7 @@ function CanvasInner(props: CanvasProps) {
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [measured, state, cardList.length, markList.length])
-  useSmokeReady("canvas", ready || loadError !== null)
+  useSmokeReady("canvas", active && (ready || loadError !== null))
 
   /** Deletes nodes and the given edges, and every edge touching a deleted node, as one step. A live job's card dismisses the job instead. */
   const deleteItems = useCallback(
@@ -743,7 +746,7 @@ function CanvasInner(props: CanvasProps) {
   }
 
   const onKey = (e: KeyboardEvent) => {
-    if (isTyping(e.target)) return
+    if (!activeRef.current || isTyping(e.target)) return
     const mod = e.ctrlKey || e.metaKey
     const key = e.key.toLowerCase()
     if (mod && key === "z") {
@@ -779,7 +782,7 @@ function CanvasInner(props: CanvasProps) {
   keyRef.current = onKey
   const pasteRef = useRef((_e: ClipboardEvent) => {})
   pasteRef.current = (e: ClipboardEvent) => {
-    if (isTyping(e.target)) return
+    if (!activeRef.current || isTyping(e.target)) return
     const files = imageFiles(e.clipboardData?.files)
     if (files.length === 0) return
     e.preventDefault()

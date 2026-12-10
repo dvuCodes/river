@@ -3,7 +3,7 @@ import type { AgentStatus, CanvasTheme, ImageGenStatus, PlaySnapshot, ProjectInf
 import { SettingsDialog } from "./components/SettingsDialog"
 import { cx, errorText, isSmoke } from "./util"
 import { CanvasView } from "./views/CanvasView"
-import { type AgentContext, AgentView, useAgentSession } from "./views/AgentView"
+import { type AgentContext, type AgentSession, AgentView, useAgentSession } from "./views/AgentView"
 import { AssetsView } from "./views/AssetsView"
 import { type AgentIntent, FramesView } from "./views/FramesView"
 import { PathsView } from "./views/PathsView"
@@ -126,6 +126,192 @@ function Welcome(props: { project: ProjectInfo | null; onOpen(): void }) {
   )
 }
 
+function ProjectViewHost(props: {
+  project: ProjectInfo
+  view: ViewId
+  storyRel: string
+  setStoryRel(rel: string): void
+  story: StoryDTO | null
+  setStory(s: StoryDTO | null): void
+  storyError: string | null
+  selectedId: string | undefined
+  setSelectedId(id: string | undefined): void
+  playReq: { from?: string | undefined; nonce: number }
+  playSnap: PlaySnapshot | null
+  setPlaySnap(s: PlaySnapshot | null): void
+  playStartedNonce: number | null
+  setPlayStartedNonce(n: number): void
+  storyStale: boolean
+  setStoryStale(stale: boolean): void
+  onPlayFrom(name: string): void
+  openBoard: string
+  setBoard(b: string): void
+  storyTick: { rel: string; n: number } | null
+  canvasTheme: CanvasTheme
+  onCanvasTheme(t: CanvasTheme): void
+  framesTick: number
+  onAgentIntent(i: AgentIntent): void
+  onOpenBoard(): void
+  imageStatus: ImageGenStatus | null
+  onOpenSettings(): void
+  agent: AgentSession
+  agentStatus: AgentStatus | null
+  setAgentStatus(s: AgentStatus): void
+  agentCtx: AgentContext
+  setAgentCtx(c: AgentContext): void
+}) {
+  const {
+    project,
+    view,
+    storyRel,
+    setStoryRel,
+    story,
+    setStory,
+    storyError,
+    selectedId,
+    setSelectedId,
+    playReq,
+    playSnap,
+    setPlaySnap,
+    playStartedNonce,
+    setPlayStartedNonce,
+    storyStale,
+    setStoryStale,
+    onPlayFrom,
+    openBoard,
+    setBoard,
+    storyTick,
+    canvasTheme,
+    onCanvasTheme,
+    framesTick,
+    onAgentIntent,
+    onOpenBoard,
+    imageStatus,
+    onOpenSettings,
+    agent,
+    agentStatus,
+    setAgentStatus,
+    agentCtx,
+    setAgentCtx,
+  } = props
+  const [visited, setVisited] = useState<ReadonlySet<ViewId>>(() => new Set([view]))
+  useEffect(() => {
+    setVisited((cur) => (cur.has(view) ? cur : new Set(cur).add(view)))
+  }, [view])
+
+  const hasStories = project.stories.length > 0
+  const showNoStories = !hasStories && (view === "story-map" || view === "paths" || view === "playtest")
+  const isMounted = (id: ViewId) => view === id || visited.has(id)
+
+  return (
+    <div className="view-stack">
+      {showNoStories && (
+        <div className="empty-state">
+          <h2>No stories</h2>
+          <p>Add a .twee file to the stories folder. River will pick it up.</p>
+        </div>
+      )}
+      {hasStories && isMounted("story-map") && (
+        <div className={cx("view-slot", view !== "story-map" && "is-hidden")} hidden={view !== "story-map"}>
+          <StoryMapView
+            active={view === "story-map"}
+            board={openBoard}
+            hasCheckData={Boolean(project.hasCheckData)}
+            stories={project.stories}
+            storyRel={storyRel}
+            onStory={setStoryRel}
+            story={story}
+            storyError={storyError}
+            selectedId={selectedId}
+            onSelect={setSelectedId}
+            onStoryChanged={(s) => {
+              // River's own writes are not echoed by the watcher, so mark an open playtest stale here.
+              setStory(s)
+              setStoryStale(true)
+            }}
+            onPlayFrom={onPlayFrom}
+          />
+        </div>
+      )}
+      {hasStories && isMounted("paths") && (
+        <div className={cx("view-slot", view !== "paths" && "is-hidden")} hidden={view !== "paths"}>
+          <PathsView
+            active={view === "paths"}
+            stories={project.stories}
+            storyRel={storyRel}
+            onStory={setStoryRel}
+            story={story}
+            selectedId={selectedId}
+            onSelect={setSelectedId}
+          />
+        </div>
+      )}
+      {hasStories && isMounted("playtest") && (
+        <div className={cx("view-slot", view !== "playtest" && "is-hidden")} hidden={view !== "playtest"}>
+          <PlaytestView
+            active={view === "playtest"}
+            storyRel={storyRel}
+            story={story}
+            snap={playSnap}
+            setSnap={(s) => {
+              setPlaySnap(s)
+              setStoryStale(false)
+            }}
+            startReq={playReq}
+            startedNonce={playStartedNonce}
+            setStartedNonce={setPlayStartedNonce}
+            storyStale={storyStale && playSnap !== null}
+          />
+        </div>
+      )}
+      {isMounted("canvas") && (
+        <div className={cx("view-slot", view !== "canvas" && "is-hidden")} hidden={view !== "canvas"}>
+          <CanvasView
+            active={view === "canvas"}
+            board={openBoard}
+            onBoard={setBoard}
+            storyTick={storyTick}
+            theme={canvasTheme}
+            onTheme={onCanvasTheme}
+            imageStatus={imageStatus}
+            onOpenSettings={onOpenSettings}
+          />
+        </div>
+      )}
+      {isMounted("frames") && (
+        <div className={cx("view-slot", view !== "frames" && "is-hidden")} hidden={view !== "frames"}>
+          <FramesView active={view === "frames"} tick={framesTick} board={openBoard} onAgent={onAgentIntent} onOpenBoard={onOpenBoard} />
+        </div>
+      )}
+      {isMounted("assets") && (
+        <div className={cx("view-slot", view !== "assets" && "is-hidden")} hidden={view !== "assets"}>
+          <AssetsView
+            active={view === "assets"}
+            board={openBoard}
+            imageStatus={imageStatus}
+            onOpenSettings={onOpenSettings}
+            onOpenBoard={onOpenBoard}
+          />
+        </div>
+      )}
+      {isMounted("agent") && (
+        <div className={cx("view-slot", view !== "agent" && "is-hidden")} hidden={view !== "agent"}>
+          <AgentView
+            active={view === "agent"}
+            session={agent}
+            status={agentStatus}
+            onStatus={setAgentStatus}
+            ctx={agentCtx}
+            setCtx={setAgentCtx}
+            storyRel={storyRel || undefined}
+            onSettings={onOpenSettings}
+          />
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function App() {
   const [project, setProject] = useState<ProjectInfo | null | undefined>(undefined)
   const [view, setView] = useState<ViewId>("story-map")
@@ -146,19 +332,50 @@ export function App() {
   const [board, setBoard] = useState<string | null>(null)
   const [canvasTheme, setCanvasTheme] = useState<CanvasTheme>("paper")
   const agent = useAgentSession()
+  const agentReset = agent.reset
   const storyRelRef = useRef(storyRel)
   storyRelRef.current = storyRel
   const rootRef = useRef<string | null>(null)
 
-  const applyProject = useCallback((p: ProjectInfo | null) => {
-    setProject(p)
-    if (!p || p.error) return
-    setStoryRel((cur) => (cur && p.stories.includes(cur) ? cur : (p.stories[0] ?? "")))
-    // A manifest change reloads the project too; only a newly opened project picks its board.
-    if (rootRef.current !== p.root) setBoard(p.board)
-    rootRef.current = p.root
-    void window.river.imageGenStatus().then(setImageStatus, () => undefined)
-  }, [])
+  const applyProject = useCallback(
+    (p: ProjectInfo | null) => {
+      setProject(p)
+      if (!p || p.error) {
+        if (rootRef.current !== null) {
+          rootRef.current = null
+          setStoryRel("")
+          setStory(null)
+          setStoryError(null)
+          setPlaySnap(null)
+          setPlayStartedNonce(null)
+          setStoryStale(false)
+          setSelectedId(undefined)
+          setAgentCtx({ mode: "story" })
+          setBoard(null)
+          agentReset()
+        }
+        return
+      }
+      const rootChanged = rootRef.current !== p.root
+      rootRef.current = p.root
+      if (rootChanged) {
+        setBoard(p.board)
+        setStoryRel(p.stories[0] ?? "")
+        setStory(null)
+        setStoryError(null)
+        setPlaySnap(null)
+        setPlayStartedNonce(null)
+        setStoryStale(false)
+        setSelectedId(undefined)
+        setAgentCtx({ mode: "story" })
+        agentReset()
+      } else {
+        setStoryRel((cur) => (cur && p.stories.includes(cur) ? cur : (p.stories[0] ?? "")))
+      }
+      void window.river.imageGenStatus().then(setImageStatus, () => undefined)
+    },
+    [agentReset],
+  )
 
   const chooseCanvasTheme = (t: CanvasTheme) => {
     setCanvasTheme(t)
@@ -205,11 +422,12 @@ export function App() {
     return () => window.removeEventListener("focus", onFocus)
   }, [])
 
-  const loadStory = useCallback(async (rel: string) => {
+  const loadStory = useCallback(async (rel: string, expectedRoot?: string | null) => {
     if (!rel) return
+    const targetRoot = expectedRoot ?? rootRef.current
     try {
       const s = await window.river.loadStory(rel)
-      if (rel !== storyRelRef.current) return
+      if (rel !== storyRelRef.current || targetRoot !== rootRef.current) return
       setStory(s)
       setStoryError(null)
       setSelectedId((id) => {
@@ -218,16 +436,18 @@ export function App() {
         return undefined
       })
     } catch (err) {
+      if (rel !== storyRelRef.current || targetRoot !== rootRef.current) return
       setStoryError(errorText(err))
     }
   }, [])
 
+  const projectRoot = project && !project.error ? project.root : null
   useEffect(() => {
     setStory(null)
     setPlaySnap(null)
     setStoryStale(false)
-    void loadStory(storyRel)
-  }, [storyRel, loadStory])
+    if (projectRoot && storyRel) void loadStory(storyRel, projectRoot)
+  }, [projectRoot, storyRel, loadStory])
 
   // Live reload: main batches file changes; reload only what they touch, keeping selection.
   useEffect(
@@ -302,72 +522,45 @@ export function App() {
         </div>
       </nav>
       <div className="main">
-        {project.stories.length === 0 && (view === "story-map" || view === "paths" || view === "playtest") ? (
-          <div className="empty-state">
-            <h2>No stories</h2>
-            <p>Add a .twee file to the stories folder. River will pick it up.</p>
-          </div>
-        ) : view === "story-map" ? (
-          <StoryMapView
-            board={openBoard}
-            hasCheckData={Boolean(project.hasCheckData)}
-            stories={project.stories}
-            storyRel={storyRel}
-            onStory={setStoryRel}
-            story={story}
-            storyError={storyError}
-            selectedId={selectedId}
-            onSelect={setSelectedId}
-            onStoryChanged={(s) => {
-              // River's own writes are not echoed by the watcher, so mark an open playtest stale here.
-              setStory(s)
-              setStoryStale(true)
-            }}
-            onPlayFrom={(name) => {
-              setPlayReq((r) => ({ from: name, nonce: r.nonce + 1 }))
-              setStoryStale(false)
-              setView("playtest")
-            }}
-          />
-        ) : view === "paths" ? (
-          <PathsView stories={project.stories} storyRel={storyRel} onStory={setStoryRel} story={story} selectedId={selectedId} onSelect={setSelectedId} />
-        ) : view === "playtest" ? (
-          <PlaytestView
-            storyRel={storyRel}
-            story={story}
-            snap={playSnap}
-            setSnap={(s) => {
-              setPlaySnap(s)
-              setStoryStale(false)
-            }}
-            startReq={playReq}
-            startedNonce={playStartedNonce}
-            setStartedNonce={setPlayStartedNonce}
-            storyStale={storyStale && playSnap !== null}
-          />
-        ) : view === "canvas" ? (
-          <CanvasView
-            board={openBoard}
-            onBoard={setBoard}
-            storyTick={storyTick}
-            theme={canvasTheme}
-            onTheme={chooseCanvasTheme}
-            imageStatus={imageStatus}
-            onOpenSettings={() => setSettingsOpen(true)}
-          />
-        ) : view === "frames" ? (
-          <FramesView tick={framesTick} board={openBoard} onAgent={onAgentIntent} onOpenBoard={() => setView("canvas")} />
-        ) : view === "assets" ? (
-          <AssetsView
-            key={project.root}
-            board={openBoard}
-            imageStatus={imageStatus}
-            onOpenSettings={() => setSettingsOpen(true)}
-            onOpenBoard={() => setView("canvas")}
-          />
-        ) : (
-          <AgentView session={agent} status={agentStatus} onStatus={setAgentStatus} ctx={agentCtx} setCtx={setAgentCtx} storyRel={storyRel || undefined} onSettings={() => setSettingsOpen(true)} />
-        )}
+        <ProjectViewHost
+          key={project.root}
+          project={project}
+          view={view}
+          storyRel={storyRel}
+          setStoryRel={setStoryRel}
+          story={story}
+          setStory={setStory}
+          storyError={storyError}
+          selectedId={selectedId}
+          setSelectedId={setSelectedId}
+          playReq={playReq}
+          playSnap={playSnap}
+          setPlaySnap={setPlaySnap}
+          playStartedNonce={playStartedNonce}
+          setPlayStartedNonce={setPlayStartedNonce}
+          storyStale={storyStale}
+          setStoryStale={setStoryStale}
+          onPlayFrom={(name) => {
+            setPlayReq((r) => ({ from: name, nonce: r.nonce + 1 }))
+            setStoryStale(false)
+            setView("playtest")
+          }}
+          openBoard={openBoard}
+          setBoard={setBoard}
+          storyTick={storyTick}
+          canvasTheme={canvasTheme}
+          onCanvasTheme={chooseCanvasTheme}
+          framesTick={framesTick}
+          onAgentIntent={onAgentIntent}
+          onOpenBoard={() => setView("canvas")}
+          imageStatus={imageStatus}
+          onOpenSettings={() => setSettingsOpen(true)}
+          agent={agent}
+          agentStatus={agentStatus}
+          setAgentStatus={setAgentStatus}
+          agentCtx={agentCtx}
+          setAgentCtx={setAgentCtx}
+        />
       </div>
       {settingsOpen && (
         <SettingsDialog
