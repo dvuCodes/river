@@ -158,7 +158,7 @@ export function createPlaytest(story: Story, schema: StateSchema, opts?: { from?
       if (top().returnTo !== undefined) throw new Error(`an interrupt is already running; take its @return choice first`)
       if (current().isEnding) throw new Error(`the story has ended at ${current().name}`)
       if (!interruptOpen(p)) throw new Error(`${p.name} cannot start: its @when ${formatCond(p.when!)} is false`)
-      push(p.id, applyEffects(top().state, p.onEnter, schema), current().id, true)
+      enterDetour(p, 0)
     },
     storylets: () => storyletPassages.map(storyletState),
     drawStorylet(rng) {
