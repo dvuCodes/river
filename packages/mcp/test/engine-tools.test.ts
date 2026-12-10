@@ -232,4 +232,23 @@ describe.skipIf(!GODOT_BIN)("MCP scene_inspect, game_check, and runtime_probe (G
     expect(badChkData.godot?.ok).toBe(false)
     expect(badChkData.godot?.diagnostics.some((d) => d.file === "res://scripts/broken.gd" && d.severity === "error")).toBe(true)
   })
+
+  it("game_check creates no leftover .godot/global_script_class_cache.cfg on a clean project", async () => {
+    const projDir = path.join(scratch, "clean-check")
+    const init = await initProject(projDir, { name: "Clean Check", template: "godot-2d" })
+    await installGodotRuntime(init.root)
+    const project = await loadProject(init.root)
+    const tools = createRiverTools(project)
+    const call = (name: string, input: unknown = {}) => tools.find((t) => t.name === name)!.handler(input)
+
+    const cachePath = path.join(project.root, ".godot", "global_script_class_cache.cfg")
+    expect(existsSync(cachePath)).toBe(false)
+
+    const checked = await call("game_check", {})
+    const chkData = checked.data as { ok: boolean; godot?: { ok: boolean; diagnostics: unknown[] } }
+    expect(chkData.godot?.diagnostics).toEqual([])
+    expect(chkData.godot?.ok).toBe(true)
+    expect(chkData.ok).toBe(true)
+    expect(existsSync(cachePath)).toBe(false)
+  })
 })

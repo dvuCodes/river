@@ -14,6 +14,7 @@ import {
   checkGodotProject,
   conceptScriptProblem,
   createGodotAdapter,
+  ensureGodotClassCache,
   expandEnv,
   inspectGodotProject,
   lintConceptScript,
@@ -286,43 +287,6 @@ function godotBinFor(project: Project): string | undefined {
   const rawBin = project.manifest.adapter?.godot?.bin
   if (rawBin) return expandEnv(rawBin, process.env, "adapter.godot.bin")
   return process.env.GODOT_BIN
-}
-
-/**
- * Ensure `.godot/global_script_class_cache.cfg` lists every `class_name` script in `godotDir`
- * so headless Godot `--check-only` and `probe.gd` can resolve project/addon `class_name` types
- * even before the Godot editor has been opened.
- */
-async function ensureGodotClassCache(godotDir: string): Promise<void> {
-  const inspection = await inspectGodotProject(godotDir)
-  const entries = inspection.scripts
-    .filter((s): s is typeof s & { className: string } => Boolean(s.className))
-    .sort((a, b) => a.className.localeCompare(b.className))
-  if (entries.length === 0) return
-
-  const cachePath = path.join(godotDir, ".godot", "global_script_class_cache.cfg")
-  const existing = await readFile(cachePath, "utf8").catch(() => "")
-  if (existing && entries.every((e) => existing.includes(`&${JSON.stringify(e.className)}`) && existing.includes(JSON.stringify(e.path)))) {
-    return
-  }
-
-  const body = entries
-    .map((e) =>
-      [
-        "{",
-        `"base": &${JSON.stringify(e.extends ?? "RefCounted")},`,
-        `"class": &${JSON.stringify(e.className)},`,
-        `"icon": "",`,
-        `"is_abstract": false,`,
-        `"is_tool": ${e.isTool ? "true" : "false"},`,
-        `"language": &"GDScript",`,
-        `"path": ${JSON.stringify(e.path)}`,
-        "}",
-      ].join("\n"),
-    )
-    .join(", ")
-  await mkdir(path.dirname(cachePath), { recursive: true })
-  await writeFile(cachePath, `list=[${body}]\n`, "utf8")
 }
 
 function resolveCaptureAdapter(project: Project, injected?: EngineAdapter): { adapter: EngineAdapter; getWarnings: () => string[] } {
@@ -3498,9 +3462,9 @@ function gameCheckTool(project: Project): RiverTool {
       let godot: GodotCheckResult | undefined
       if (project.manifest.engine === "godot") {
         const godotDir = godotProjectRoot(project)
-        await ensureGodotClassCache(godotDir)
         const bin = godotBinFor(project)
         godot = await checkGodotProject(godotDir, {
+          cleanupCache: true,
           ...(bin ? { bin } : {}),
           ...(includeAddons !== undefined ? { includeAddons } : {}),
           ...(scripts !== undefined ? { scripts } : {}),

@@ -7,6 +7,7 @@ import { parseArgs } from "node:util"
 import {
   checkGodotProject,
   createGodotAdapter,
+  ensureGodotClassCache,
   expandEnv,
   inspectGodotProject,
   installGodotRuntime,
@@ -770,38 +771,6 @@ async function cmdGodotInspect(dir: string, json: boolean, out: Out): Promise<nu
     }
   }
   return 0
-}
-
-async function ensureGodotClassCache(godotDir: string): Promise<void> {
-  const inspection = await inspectGodotProject(godotDir)
-  const entries = inspection.scripts
-    .filter((s): s is typeof s & { className: string } => Boolean(s.className))
-    .sort((a, b) => a.className.localeCompare(b.className))
-  if (entries.length === 0) return
-
-  const cachePath = join(godotDir, ".godot", "global_script_class_cache.cfg")
-  const existing = await readFile(cachePath, "utf8").catch(() => "")
-  if (existing && entries.every((e) => existing.includes(`&${JSON.stringify(e.className)}`) && existing.includes(JSON.stringify(e.path)))) {
-    return
-  }
-
-  const body = entries
-    .map((e) =>
-      [
-        "{",
-        `"base": &${JSON.stringify(e.extends ?? "RefCounted")},`,
-        `"class": &${JSON.stringify(e.className)},`,
-        `"icon": "",`,
-        `"is_abstract": false,`,
-        `"is_tool": ${e.isTool ? "true" : "false"},`,
-        `"language": &"GDScript",`,
-        `"path": ${JSON.stringify(e.path)}`,
-        "}",
-      ].join("\n"),
-    )
-    .join(", ")
-  await mkdir(join(godotDir, ".godot"), { recursive: true })
-  await writeFile(cachePath, `list=[${body}]\n`, "utf8")
 }
 
 async function cmdGodotCheck(dir: string, o: { includeAddons: boolean; json: boolean }, out: Out): Promise<number> {

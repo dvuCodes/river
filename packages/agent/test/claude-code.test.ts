@@ -86,7 +86,7 @@ describe("claude-code arguments", () => {
       "--root",
       "/game",
       "--tools",
-      "project_info,story_list,story_read,story_lint,story_paths,playtest_run,frames_list,review_list,plan_list,plan_read,board_read,marks_open,brief_read,card_read,mark_read,card_view,voice_read,story_outline,story_read_passage,story_search,story_sample_transcripts,story_pacing,story_simulate,asset_studio_list,audio_providers,story_write_passage,story_add_passage,story_rename_passage,story_delete_passage,story_batch_edit,voice_note,game_export",
+      "project_info,story_list,story_read,story_lint,story_paths,playtest_run,frames_list,review_list,plan_list,plan_read,board_read,marks_open,brief_read,card_read,mark_read,card_view,voice_read,story_outline,story_read_passage,story_search,story_sample_transcripts,story_pacing,story_simulate,asset_studio_list,audio_providers,scene_inspect,game_check,story_write_passage,story_add_passage,story_rename_passage,story_delete_passage,story_batch_edit,voice_note,game_export",
       "--approval-pipe",
       "\\\\.\\pipe\\river-test",
     ])
