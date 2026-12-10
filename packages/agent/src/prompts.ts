@@ -127,10 +127,10 @@ export const SYSTEM_PROMPTS: Record<AgentMode, string> = {
   writer: [RIVER, TWEE, JOBS.writer].join("\n\n"),
 }
 
-/** The brief's share of the system prompt. The claude-code backend passes it on the command line, which Windows caps near 32k characters. */
-export const BRIEF_MAX = 6000
-/** The voice bible's share of the system prompt, for the same reason. */
-export const VOICE_MAX = 6000
+/** The brief's share of the system prompt. Long prompts spill to --append-system-prompt-file on claude-code. */
+export const BRIEF_MAX = 24_000
+/** The voice bible's share of the system prompt. */
+export const VOICE_MAX = 24_000
 
 /** `text` cut to `max` characters, with a pointer to the tool that reads the rest. */
 function capped(text: string, max: number, file: string, tool: string): string {

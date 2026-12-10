@@ -219,6 +219,30 @@ describe("board tools", () => {
     await expect(call("card_view", { cardId: "c_escape01" })).rejects.toThrow(/outside the project root/)
   })
 
+  it("board_add_card and card_view support .svg files with sanitization and parsed metadata", async () => {
+    mkdirSync(join(dir, "art"), { recursive: true })
+    const rawSvg =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 80" onload="alert(1)"><script>evil()</script><g id="bg"><rect width="240" height="80" fill="#121622"/></g><g id="label"><text font-family="Orbitron" fill="#00f5d4">SCORE</text></g></svg>'
+    writeFileSync(join(dir, "art", "badge.svg"), rawSvg, "utf8")
+
+    const card = (await call("board_add_card", { file: "art/badge.svg", source: { licence: "own work" } })).data as Card
+    expect(card).toMatchObject({ kind: "ref", ref: "art/badge.svg" })
+
+    const viewed = await call("card_view", { cardId: card.id })
+    expect(viewed.images).toEqual([])
+    expect(viewed.text).toContain("SVG art/badge.svg: 240x80")
+    expect(viewed.text).toContain("layer bg: visible")
+    expect(viewed.text).toContain('text[0]: "SCORE"')
+    expect(viewed.text).not.toContain("<script")
+    expect(viewed.text).not.toContain("onload=")
+    const svgs = (viewed.data as { svgs: { file: string; svg: string; doc: { width: number; height: number; layers: { id: string }[] } }[] }).svgs
+    expect(svgs).toHaveLength(1)
+    expect(svgs[0]!.doc.width).toBe(240)
+    expect(svgs[0]!.doc.height).toBe(80)
+    expect(svgs[0]!.doc.layers.map((l) => l.id)).toEqual(["bg", "label"])
+    expect(svgs[0]!.svg).not.toContain("<script")
+  })
+
   it("an agent changes and removes only its own cards, and never moves River's pending options", async () => {
     const mine = (await call("board_add_note", { answers: mark.id, text: "first" })).data as Card
     expect(((await call("board_update_note", { cardId: mine.id, text: "second" })).data as Card).text).toBe("second")

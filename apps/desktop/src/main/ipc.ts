@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from "node:crypto"
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises"
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path"
-import { type BrowserWindow, dialog, ipcMain } from "electron"
-import type { AgentEvent, AgentTurnRequest, AssetStudioSession, ClaudeCodeStatus, JobAgentSettings, JobDeps, PermissionDecision, RunTurn, WritingJobDeps } from "@river/agent"
+import { type BrowserWindow, dialog, ipcMain, shell } from "electron"
+import type { AgentEvent, AgentTurnRequest, AssetStudioSession, ClaudeCodeStatus, JobAgentSettings, JobDeps, PermissionDecision, RunTurn, WritingJobDeps, WritingTakeView } from "@river/agent"
 import { KNOWN_MODELS, isValidModel } from "@river/agent"
 import { createGodotAdapter, kitFileText, linesToRead } from "@river/adapter-godot"
 import {
@@ -102,6 +102,7 @@ import { asciiLine } from "../shared/approval"
 import { type AssetApi, type JobApi, type WritingApi, loadAgent } from "./agent"
 import { type Approvals, registerApproval } from "./approval"
 import { passageDTO, storyDTO } from "./dto"
+import { validateExternalUrl } from "./externalUrl"
 import { buildImageGenStatus } from "./imageGenPrefs"
 import * as settings from "./settings"
 import { boardHandlers, cardResolver, closeRowGap, jobLogFile, jobRevisable, lookingJobs, riverFileUrl } from "./board"
@@ -636,7 +637,9 @@ export function registerIpc(windowGetter: () => BrowserWindow | null, opts: { jo
   })
   handle("frames:capture", async (shotId: string) => {
     const p = need()
-    return captureDTO(p, await captureShot(p, shotId, adapterFor(p)))
+    const dto = captureDTO(p, await captureShot(p, shotId, adapterFor(p)))
+    projectWatch?.add(join(p.root, ".river", "captures"))
+    return dto
   })
   // Captures are listed from disk on every frames:get, so there is no capture cache to clear afterwards.
   handle("frames:captureAll", async (): Promise<CaptureDTO[]> => {
@@ -644,7 +647,9 @@ export function registerIpc(windowGetter: () => BrowserWindow | null, opts: { jo
     const adapter = adapterFor(p)
     const ids = p.manifest.shots.map((s) => s.id)
     if (ids.length === 0) throw new Error("river.json has no shots to capture.")
-    return (await captureShots(p, ids, adapter)).map((c) => captureDTO(p, c))
+    const dtos = (await captureShots(p, ids, adapter)).map((c) => captureDTO(p, c))
+    projectWatch?.add(join(p.root, ".river", "captures"))
+    return dtos
   })
   handle("review:add", (target: ReviewThread["target"], text: string) => addThread(need(), target, YOU, text))
   handle("review:reply", (threadId: string, text: string) => reply(need(), threadId, YOU, text))
@@ -666,6 +671,9 @@ export function registerIpc(windowGetter: () => BrowserWindow | null, opts: { jo
     const agent = await loadAgent()
     if (!agent.claudeSignIn) throw new Error(agent.reason ?? "The agent is unavailable.")
     await agent.claudeSignIn(settings.getAgentPrefs().claudePath)
+  })
+  handle("shell:openExternal", async (url: string) => {
+    await shell.openExternal(validateExternalUrl(url))
   })
   handle("settings:canvasTheme", () => settings.getCanvasTheme())
   handle("settings:setCanvasTheme", (t: CanvasTheme) => settings.setCanvasTheme(t))
@@ -808,6 +816,9 @@ export function registerIpc(windowGetter: () => BrowserWindow | null, opts: { jo
   handle("writeJob:dismiss", async (jobId: string, reason?: string) => {
     await (await writingApi()).dismissWritingJob(need().root, jobId, typeof reason === "string" && reason ? reason : undefined)
   })
+  handle("writeJob:takes", async (jobId: string): Promise<WritingTakeView[]> => {
+    return (await writingApi()).readWritingTakes(need().root, jobId)
+  })
   const runAssetJob = async (
     optsArg: AssetJobOptions | undefined,
     start: (assets: AssetApi, root: string, settings: AssetJobOptions & { apiKey?: string; baseUrl?: string; apiMode?: "interactions" | "generateContent" }) => Promise<unknown>,
@@ -920,6 +931,7 @@ export function registerIpc(windowGetter: () => BrowserWindow | null, opts: { jo
       },
       { signal: work.signal() },
     )
+    projectWatch?.add(join(p.root, ".river", "assets"))
     return hydrateStudioSession(p, assets, res.session)
   })
 
@@ -936,6 +948,7 @@ export function registerIpc(windowGetter: () => BrowserWindow | null, opts: { jo
     const p = need()
     const assets = await assetsApi()
     const res = await assets.saveStudioTurnToProject(p.root, sessionId, turnId, exportOpts ?? {})
+    projectWatch?.add(join(p.root, "assets"))
     const session = await hydrateStudioSession(p, assets, await assets.loadAssetSession(p.root, sessionId))
     return { file: res.file, url: `${riverFileUrl(p, res.absPath)}?v=${Date.now()}`, session }
   })
@@ -1072,6 +1085,7 @@ export function registerIpc(windowGetter: () => BrowserWindow | null, opts: { jo
         await mkdir(dirname(item.absPath), { recursive: true })
         await writeFile(item.absPath, item.data)
       }
+      projectWatch?.add(join(p.root, "assets"))
       return { files: planned.map((x) => x.relPath) }
     },
   )

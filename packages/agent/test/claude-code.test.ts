@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process"
 import { once } from "node:events"
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -16,7 +16,7 @@ import {
   resolveClaudeCommand,
 } from "../src/claude-code"
 import { DISALLOWED_BUILTINS } from "../src/options"
-import { SYSTEM_PROMPTS } from "../src/prompts"
+import { BRIEF_MAX, SYSTEM_PROMPTS, VOICE_MAX, systemPrompt } from "../src/prompts"
 import { startAgentTurn } from "../src/run"
 import type { AgentEvent, AgentTurnRequest } from "../src/types"
 import { removeDir, tempGame } from "./helpers"
@@ -86,7 +86,7 @@ describe("claude-code arguments", () => {
       "--root",
       "/game",
       "--tools",
-      "project_info,story_list,story_read,story_lint,story_paths,playtest_run,frames_list,review_list,plan_list,plan_read,board_read,marks_open,brief_read,card_read,mark_read,card_view,voice_read,story_outline,story_read_passage,story_search,story_sample_transcripts,story_pacing,story_simulate,story_write_passage,story_add_passage,story_rename_passage,story_delete_passage,story_batch_edit,voice_note",
+      "project_info,story_list,story_read,story_lint,story_paths,playtest_run,frames_list,review_list,plan_list,plan_read,board_read,marks_open,brief_read,card_read,mark_read,card_view,voice_read,story_outline,story_read_passage,story_search,story_sample_transcripts,story_pacing,story_simulate,asset_studio_list,story_write_passage,story_add_passage,story_rename_passage,story_delete_passage,story_batch_edit,voice_note,game_export",
       "--approval-pipe",
       "\\\\.\\pipe\\river-test",
     ])
@@ -104,12 +104,16 @@ describe("claude-code arguments", () => {
     expect(flag(args, "--append-system-prompt")).toBe(SYSTEM_PROMPTS.concept)
   })
 
-  it("adds the project brief to the system prompt, cut short so the command line stays under Windows' limit", () => {
+  it("adds the project brief to the system prompt, capped at BRIEF_MAX, and supports --append-system-prompt-file", () => {
     const brief = (text: string) => String(flag(buildClaudeCodeArgs(req({ mode: "concept", conceptId: "k_cli00001", brief: text }), opts), "--append-system-prompt"))
     expect(brief("Warm palette.\n")).toBe(`${SYSTEM_PROMPTS.concept}\n\nThe project brief (.river/brief.md), written by the user:\nWarm palette.`)
     const long = brief("x".repeat(50_000))
-    expect(long.length).toBeLessThan(SYSTEM_PROMPTS.concept.length + 6200)
+    expect(long.length).toBeLessThan(SYSTEM_PROMPTS.concept.length + BRIEF_MAX + 200)
     expect(long).toContain("read it with brief_read")
+
+    const withFile = buildClaudeCodeArgs(req({ mode: "story", brief: "x".repeat(20_000) }), { ...opts, systemPromptFile: "/tmp/sysprompt.txt" })
+    expect(flag(withFile, "--append-system-prompt-file")).toBe("/tmp/sysprompt.txt")
+    expect(flag(withFile, "--append-system-prompt")).toBeUndefined()
   })
 
   it("resumes a session", () => {
@@ -230,6 +234,33 @@ describe("claude-code turn with a fake claude", () => {
     expect(events[0]).toMatchObject({ type: "session", sessionId: "fake-session-1", checkpointRef: expect.stringMatching(/^refs\/river\//) })
     expect(events.at(-1)).toMatchObject({ type: "done" })
     expect(events.some((e) => e.type === "error")).toBe(false)
+  })
+
+  it("spills long system prompts to --append-system-prompt-file and cleans up the temp file", async () => {
+    const longBrief = "B".repeat(18_000)
+    const longVoice = "V".repeat(18_000)
+    const r = req({ root, mode: "story", claudePath: FAKE, brief: longBrief, voice: longVoice })
+    const events: AgentEvent[] = []
+    await startAgentTurn(
+      r,
+      { onEvent: (e) => events.push(e), onPermission: vi.fn() },
+      { mcpLaunch: launch, baseEnv: { ...process.env, FAKE_CLAUDE_RECORD: record } },
+    )
+    expect(events.some((e) => e.type === "error")).toBe(false)
+    const rec = JSON.parse(readFileSync(record, "utf8")) as {
+      argv: string[]
+      systemPromptFile?: string
+      systemPromptFileContent?: string
+    }
+    expect(rec.argv.join(" ").length).toBeLessThan(8000)
+    expect(rec.argv.some((a) => a.startsWith("--append-system-prompt="))).toBe(false)
+    expect(rec.systemPromptFile).toBeTruthy()
+    expect(rec.systemPromptFileContent).toBe(systemPrompt(r))
+    expect(rec.systemPromptFileContent).toContain(longBrief)
+    expect(rec.systemPromptFileContent).toContain(longVoice)
+    expect(existsSync(rec.systemPromptFile!)).toBe(false)
+    expect(BRIEF_MAX).toBeGreaterThanOrEqual(24_000)
+    expect(VOICE_MAX).toBeGreaterThanOrEqual(24_000)
   })
 
   it("reports a missing CLI as an error event", async () => {

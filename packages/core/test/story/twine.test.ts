@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs"
 import { describe, expect, it } from "vitest"
 import { parseTwee3 } from "../../src/formats/twee3"
 import { parseTwineHtml, writeTwineArchive } from "../../src/formats/twine-html"
@@ -9,7 +10,9 @@ describe("Twine 2 archive", () => {
   it("write then parse keeps the example", () => {
     const { story } = loadExample()
     const html = writeTwineArchive(story)
+    const corePkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string }
     expect(html).toContain('creator="River"')
+    expect(html).toContain(`creator-version="${corePkg.version}"`)
     expect(html).toContain("hidden>")
     const { stories, diagnostics } = parseTwineHtml(html, "archive.html")
     expect(diagnostics).toEqual([])

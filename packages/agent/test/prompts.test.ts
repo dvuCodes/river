@@ -85,15 +85,17 @@ describe("prompts", () => {
     expect(turnContext(req())).toBe("")
   })
 
-  it("keeps the claude-code command line under the Windows limit with the brief and voice at their caps", () => {
+  it("keeps the claude-code command line under the Windows limit with the brief and voice at their caps when using a prompt file", () => {
     for (const mode of ["story", "writer"] as const) {
       const r = req({ mode, writingId: "j_w1", brief: "b".repeat(BRIEF_MAX + 100), voice: "v".repeat(VOICE_MAX + 100), backend: "claude-code" })
       const args = buildClaudeCodeArgs(r, {
         root: "C:/games/park",
         approvalPipe: "\\\\.\\pipe\\river-approval-1234567890",
         mcpLaunch: { command: "C:/node/node.exe", args: ["--import", "file:///C:/river/node_modules/tsx/dist/loader.mjs", "C:/river/packages/mcp/src/main.ts"] },
+        systemPromptFile: "C:/tmp/river-sysprompt-test.txt",
       })
       expect(args.join(" ").length).toBeLessThan(30_000)
+      expect(args).toContain("--append-system-prompt-file=C:/tmp/river-sysprompt-test.txt")
       expect(args).toContain("--include-partial-messages")
     }
   })
@@ -101,11 +103,11 @@ describe("prompts", () => {
 
 describe("writer mode tools", () => {
   it("lists the new read and write tools and gives each mode its set", () => {
-    for (const t of ["voice_read", "story_outline", "story_read_passage", "story_search", "story_sample_transcripts", "story_pacing", "story_simulate", "card_view"]) expect(READ_TOOLS).toContain(t)
-    for (const t of ["story_rename_passage", "story_delete_passage", "story_batch_edit", "voice_note", "writing_request", "writing_write", "concept_request"]) expect(WRITE_TOOLS).toContain(t)
-    expect(MODE_TOOLS.story).toEqual([...READ_TOOLS, "story_write_passage", "story_add_passage", "story_rename_passage", "story_delete_passage", "story_batch_edit", "voice_note"])
+    for (const t of ["voice_read", "story_outline", "story_read_passage", "story_search", "story_sample_transcripts", "story_pacing", "story_simulate", "card_view", "asset_studio_list"]) expect(READ_TOOLS).toContain(t)
+    for (const t of ["story_rename_passage", "story_delete_passage", "story_batch_edit", "voice_note", "writing_request", "writing_write", "concept_request", "game_export", "asset_studio_generate", "asset_studio_edit_svg", "asset_studio_save"]) expect(WRITE_TOOLS).toContain(t)
+    expect(MODE_TOOLS.story).toEqual([...READ_TOOLS, "story_write_passage", "story_add_passage", "story_rename_passage", "story_delete_passage", "story_batch_edit", "voice_note", "game_export"])
     expect(MODE_TOOLS.plan).toEqual([...READ_TOOLS, "review_reply", "plan_save"])
-    expect(MODE_TOOLS.implement).toEqual([...READ_TOOLS, "implement_edit", "frames_capture", "plan_mark_implemented", "review_reply"])
+    expect(MODE_TOOLS.implement).toEqual([...READ_TOOLS, "implement_edit", "frames_capture", "plan_mark_implemented", "review_reply", "game_export"])
     expect(MODE_TOOLS.concept).toEqual([...READ_TOOLS, "concept_write"])
     expect(MODE_TOOLS.writer).toEqual([...READ_TOOLS, "writing_write"])
     expect(AUTO_ALLOWED_WRITES).toEqual(["plan_save", "concept_write", "writing_write"])

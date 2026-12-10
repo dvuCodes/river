@@ -147,6 +147,23 @@ describe("interrupts", () => {
     expect(() => createPlaytest(s.story, engine).choose(0)).toThrow("no interrupt is running")
   })
 
+  it("manual interrupt with @end ends the story without setting returnTo", () => {
+    const s = story(
+      ":: A", "--", "[[Go->B]]", "",
+      ":: B", "@end", "--", "",
+      ":: Collapse [interrupt]", "@when hp <= 2", "@end", "--", "The end.",
+    )
+    const play = createPlaytest(s.story, engine)
+    play.setVar("hp", 1)
+    play.interrupt("Collapse")
+    expect(play.current().id).toBe("collapse")
+    expect(play.isOver()).toBe(true)
+    expect(play.history().at(-1)!.returnTo).toBeUndefined()
+    play.undo()
+    expect(play.current().id).toBe("a")
+    expect(play.isOver()).toBe(false)
+  })
+
   it("export marks interrupt passages and @return targets, and keeps hints", () => {
     const data = exportStory(src.story, engine, "t")
     expect(data.passages["stumble"]).toMatchObject({ interrupt: true, choices: [{ to: "@return", hint: "Takes a moment" }, { to: "rest" }] })

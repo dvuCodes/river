@@ -51,12 +51,25 @@ export interface AssetJobLaunch {
   palette?: string[]
   outlineColor?: string
   fontFamily?: string
+  typographyStyle?: string
   lighting?: SceneLightingMode
   shadows?: SceneShadowMode
   reflections?: SceneReflectionMode
   surfaceConformance?: boolean
+  atmosphere?: string
   targetDir?: string
+  baseUrl?: string
+  apiMode?: "interactions" | "generateContent"
 }
+
+export type AssetStudioSubcommand = "list" | "show" | "generate" | "edit-svg" | "save"
+
+/** Runs `river asset-studio <subcommand> --root=... --json ...` and returns the parsed JSON payload. */
+export type AssetStudioRunner = (
+  root: string,
+  subcommand: AssetStudioSubcommand,
+  args: readonly string[],
+) => Promise<unknown>
 
 /** Starts the job and resolves once its file exists. Throws, with the runner's output, when it could not start. */
 export type JobLauncher = (launch: JobLaunch) => Promise<{ log: string }>
@@ -135,8 +148,8 @@ export function launchWritingJob(l: JobLaunch): Promise<{ log: string }> {
   return launchJob(l.root, l.jobId, ["write-job", "start"], jobFlags(l), "writing")
 }
 
-/** The default launcher of asset_request: `river asset-job start --job <id>`. */
-export function launchAssetJob(l: AssetJobLaunch): Promise<{ log: string }> {
+/** CLI flags for `river asset-job start` from an AssetJobLaunch request. */
+export function assetJobFlags(l: AssetJobLaunch): { values: Record<string, string>; boolFlags: string[] } {
   const values: Record<string, string> = {
     root: l.root,
     board: l.board,
@@ -154,11 +167,84 @@ export function launchAssetJob(l: AssetJobLaunch): Promise<{ log: string }> {
     ...(l.palette?.length ? { palette: l.palette.join(",") } : {}),
     ...(l.outlineColor ? { outline: l.outlineColor } : {}),
     ...(l.fontFamily ? { font: l.fontFamily } : {}),
+    ...(l.typographyStyle ? { typography: l.typographyStyle } : {}),
     ...(l.lighting ? { lighting: l.lighting } : {}),
     ...(l.shadows ? { shadows: l.shadows } : {}),
     ...(l.reflections ? { reflections: l.reflections } : {}),
+    ...(l.atmosphere ? { atmosphere: l.atmosphere } : {}),
     ...(l.targetDir ? { "target-dir": l.targetDir } : {}),
+    ...(l.baseUrl ? { "base-url": l.baseUrl } : {}),
+    ...(l.apiMode ? { "api-mode": l.apiMode } : {}),
   }
   const boolFlags = l.surfaceConformance ? ["surface-conform"] : []
+  return { values, boolFlags }
+}
+
+/** The default launcher of asset_request: `river asset-job start --job <id>`. */
+export function launchAssetJob(l: AssetJobLaunch): Promise<{ log: string }> {
+  const { values, boolFlags } = assetJobFlags(l)
   return launchJob(l.root, l.jobId, ["asset-job", "start"], values, "asset", boolFlags)
+}
+
+/** Run `river asset-studio <subcommand> --root=<root> --json ...` and parse its JSON stdout. */
+export function runAssetStudioCli(
+  root: string,
+  subcommand: AssetStudioSubcommand,
+  extraArgs: readonly string[] = [],
+): Promise<unknown> {
+  const timeoutMs = subcommand === "generate" ? 180_000 : 30_000
+  const args = [
+    "--import",
+    tsxLoader(),
+    cliEntryPath(),
+    "asset-studio",
+    subcommand,
+    `--root=${root}`,
+    "--json",
+    ...extraArgs,
+  ]
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, args, {
+      cwd: root,
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    })
+    let stdout = ""
+    let stderr = ""
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      child.kill()
+    }, timeoutMs)
+    timer.unref()
+    child.stdout.setEncoding("utf8")
+    child.stderr.setEncoding("utf8")
+    child.stdout.on("data", (chunk: string) => {
+      stdout += chunk
+    })
+    child.stderr.on("data", (chunk: string) => {
+      stderr += chunk
+    })
+    child.once("error", (err) => {
+      clearTimeout(timer)
+      reject(new Error(`river asset-studio ${subcommand} failed to launch: ${err.message}`))
+    })
+    child.once("close", (code) => {
+      clearTimeout(timer)
+      if (timedOut) {
+        reject(new Error(`river asset-studio ${subcommand} timed out after ${timeoutMs / 1000}s`))
+        return
+      }
+      if (code !== 0) {
+        const msg = stderr.trim() || stdout.trim() || `exit ${code}`
+        reject(new Error(msg))
+        return
+      }
+      try {
+        resolve(JSON.parse(stdout))
+      } catch (err) {
+        reject(new Error(`river asset-studio ${subcommand} returned invalid JSON: ${(err as Error).message}`))
+      }
+    })
+  })
 }

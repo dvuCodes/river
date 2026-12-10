@@ -13,6 +13,7 @@ import type {
   ImageProviderInfo,
   PermissionDecision,
   PermissionRequest,
+  WritingTakeView,
 } from "@river/agent"
 import type {
   AssetCategory,
@@ -444,7 +445,18 @@ export interface StagedImage {
   fileName: string
 }
 
-export type FsChangeKind = "story" | "state" | "manifest" | "review" | "plans" | "board" | "job"
+export type FsChangeKind =
+  | "story"
+  | "state"
+  | "manifest"
+  | "review"
+  | "plans"
+  | "board"
+  | "job"
+  | "captures"
+  | "assets"
+  | "brief"
+  | "voice"
 export interface FsChange {
   kind: FsChangeKind
   /** Path relative to the project root, forward slashes. */
@@ -562,6 +574,8 @@ export interface RiverApi {
   writeJobAccept(jobId: string, variant: string, saveExemplar?: boolean): Promise<void>
   /** `reason`, when given, goes into .river/voice.md under "Lines we cut". */
   writeJobDismiss(jobId: string, reason?: string): Promise<void>
+  /** Read every take of a writing job as it applies now: unified diff, rendered preview, and new lint diagnostics. */
+  writeJobTakes(jobId: string): Promise<WritingTakeView[]>
   // asset generation jobs (AI image assets, e.g. Nano Banana 3)
   assetJobStart(board: string, markId: string, opts?: AssetJobOptions): Promise<void>
   assetJobRevise(jobId: string, opts?: AssetJobOptions): Promise<void>
@@ -600,6 +614,8 @@ export interface RiverApi {
   refreshAgentStatus(): Promise<AgentStatus>
   /** Open a new terminal window running `claude auth login`. */
   openClaudeSignIn(): Promise<void>
+  /** Open an https:// URL in the user's default browser. */
+  openExternal(url: string): Promise<void>
   // events from main; each returns an unsubscribe function
   onAgentEvent(cb: (e: { turnId: string; event: AgentEvent }) => void): () => void
   onAgentPermission(cb: (e: { turnId: string; request: PermissionRequest }) => void): () => void

@@ -40,8 +40,9 @@ export function PathsView(props: {
   story: StoryDTO | null
   selectedId: string | undefined
   onSelect(id: string | undefined): void
+  active?: boolean
 }) {
-  const { stories, storyRel, onStory, story, selectedId, onSelect } = props
+  const { stories, storyRel, onStory, story, selectedId, onSelect, active = true } = props
   const [result, setResult] = useState<PathsResultDTO | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [picked, setPicked] = useState<Picked | undefined>(undefined)
@@ -106,7 +107,7 @@ export function PathsView(props: {
     }
   }, [pickedRoute])
 
-  useSmokeReady("paths", mapReady && result !== null && (!filterOn || open !== undefined))
+  useSmokeReady("paths", active && mapReady && result !== null && (!filterOn || open !== undefined))
 
   const nameOf = (id: string) => story?.passages.find((p) => p.id === id)?.name ?? id
   const routes = result?.routes

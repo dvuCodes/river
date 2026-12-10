@@ -5,9 +5,10 @@
  * Every path argument is relative to the project root and goes through core `safePath`.
  * Handlers throw on bad input; the MCP server turns a throw into an `isError` tool result.
  */
-import { createHash } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
 import { existsSync, realpathSync } from "node:fs"
 import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
 import path from "node:path"
 import { conceptScriptProblem, createGodotAdapter, lintConceptScript } from "@river/adapter-godot"
 import {
@@ -32,6 +33,7 @@ import {
   deleteEdge,
   deletePassage,
   elementRect,
+  exportStory,
   formatBoard,
   formatClosed,
   formatEffects,
@@ -76,6 +78,7 @@ import {
   pacingReport,
   parseConceptScriptName,
   parseProseBlocks,
+  parseSvgDocument,
   placeRow,
   readBrief,
   readVoice,
@@ -110,6 +113,7 @@ import {
   reply,
   safePath,
   sampleTranscripts,
+  sanitizeSvg,
   savePlan,
   saveStory,
   setPlanStatus,
@@ -121,10 +125,10 @@ import {
   writeAtomic,
   writeTwee3,
 } from "@river/core"
-import type { Board, Card, ChangePlan, Choice, Cond, Diagnostic, EngineAdapter, Job, Mark, Passage, Project, StateSchema, Story, StoryIndex } from "@river/core"
+import type { Board, Card, ChangePlan, Choice, Cond, Diagnostic, EngineAdapter, Job, Mark, Passage, Project, StateSchema, Story, StoryIndex, SvgDocumentInfo } from "@river/core"
 import { z } from "zod"
 import { unifiedDiff } from "./diff"
-import { launchAssetJob, launchConceptJob, launchWritingJob, type AssetJobLauncher, type JobLauncher } from "./jobs"
+import { launchAssetJob, launchConceptJob, launchWritingJob, runAssetStudioCli, type AssetJobLauncher, type AssetStudioRunner, type JobLauncher } from "./jobs"
 
 export const READ_TOOL_NAMES = [
   "project_info",
@@ -150,6 +154,7 @@ export const READ_TOOL_NAMES = [
   "card_read",
   "mark_read",
   "card_view",
+  "asset_studio_list",
 ] as const
 
 export const WRITE_TOOL_NAMES = [
@@ -164,6 +169,7 @@ export const WRITE_TOOL_NAMES = [
   "implement_edit",
   "plan_mark_implemented",
   "frames_capture",
+  "game_export",
   "concept_write",
   "mark_claim",
   "mark_reply",
@@ -177,6 +183,9 @@ export const WRITE_TOOL_NAMES = [
   "writing_request",
   "writing_write",
   "asset_request",
+  "asset_studio_generate",
+  "asset_studio_edit_svg",
+  "asset_studio_save",
 ] as const
 
 export type RiverToolName = (typeof READ_TOOL_NAMES)[number] | (typeof WRITE_TOOL_NAMES)[number]
@@ -221,6 +230,8 @@ export interface RiverToolsOptions {
   writingJobLauncher?: JobLauncher
   /** How asset_request starts a job in its own process. Default: River's CLI, `river asset-job start`, detached. */
   assetJobLauncher?: AssetJobLauncher
+  /** How asset_studio_* tools invoke `river asset-studio <subcommand> --json`. Default: River's CLI. */
+  assetStudioRunner?: AssetStudioRunner
 }
 
 /**
@@ -815,7 +826,21 @@ export function createRiverTools(project: Project, opts: RiverToolsOptions = {})
         if (infos > 0) summary += `, ${infos} info`
         lines.push(`${summary} in ${plural(passages, "passage")}`)
         if (withNotes) lines.push(narrativeHeading(allNotes), ...noteLines)
-        return { text: lines.join("\n"), data: { errors, warnings, files: data, ...(withNotes ? { narrative: narrativeTally(allNotes) } : {}) } }
+        const checkDataCmd = project.manifest.checkData
+        const checkDataNote = checkDataCmd
+          ? `Note: river.json configures checkData (${checkDataCmd}). Agents do not execute checkData commands; run \`river check-data\` from the CLI to validate external game data.`
+          : undefined
+        if (checkDataNote) lines.push(checkDataNote)
+        return {
+          text: lines.join("\n"),
+          data: {
+            errors,
+            warnings,
+            files: data,
+            ...(withNotes ? { narrative: narrativeTally(allNotes) } : {}),
+            ...(checkDataCmd ? { checkData: { configured: true, command: checkDataCmd, note: checkDataNote } } : {}),
+          },
+        }
       },
     }),
 
@@ -1545,7 +1570,7 @@ export function createRiverTools(project: Project, opts: RiverToolsOptions = {})
         if (at.length === 0) throw new Error(`oldText was not found in ${file}`)
         if (at.length > 1) throw new Error(`oldText occurs ${at.length} times in ${file}; include more surrounding text so it matches once`)
         const after = before.slice(0, at[0]) + put + before.slice(at[0]! + find.length)
-        await writeFile(full, after, "utf8")
+        await writeAtomic(full, after)
         const rel = normalizeRel(file)!
         const diff = unifiedDiff(before, after, rel)
         return { text: `Edited ${rel} for plan ${planId}.\n\n${diff}`, data: { file: rel, diff } }
@@ -1597,6 +1622,85 @@ export function createRiverTools(project: Project, opts: RiverToolsOptions = {})
         const lines = [`Captured ${plural(captures.length, "shot")}:`]
         for (const c of captures) lines.push(`${c.shotId} at rev ${c.rev} (${plural(c.files.length, "frame")}):`, ...c.files.map((f) => `  ${f}`))
         return { text: lines.join("\n"), data: { captures } }
+      },
+    }),
+
+    define({
+      name: "game_export",
+      description:
+        "Export one story (or all stories when file is omitted) to manifest.export (<export>/<story>.json) for the game engine. " +
+        "Refuses to write any story with blocking lint errors and returns exported paths alongside any blocking lint errors.",
+      inputSchema: {
+        file: storyFile.optional().describe("Story file to export. Omit to export every story in the project"),
+      },
+      mutating: true,
+      async run({ file }) {
+        const allStories = await listStories(project)
+        const files = file !== undefined ? [await storyRel(file)] : allStories
+        if (files.length === 0) {
+          return { text: "No story files to export.", data: { exported: [], errors: [] } }
+        }
+        const schema = await loadSchema(project)
+        const useWorkspace = allStories.length >= 2
+        const loaded = new Map<string, { story: Story; diagnostics: Diagnostic[] }>()
+        const storyIds = new Map<string, string>()
+        const toLoad = useWorkspace ? allStories : files
+        for (const rel of toLoad) {
+          loaded.set(rel, await loadStory(project, rel))
+          storyIds.set(rel, storyIdFor(rel, allStories))
+        }
+        const workspace = useWorkspace
+          ? loadStoryWorkspace(
+              allStories.map((rel) => ({
+                file: rel,
+                id: storyIds.get(rel)!,
+                story: loaded.get(rel)!.story,
+              })),
+            )
+          : undefined
+
+        const exported: string[] = []
+        const errors: { file: string; message: string; diagnostics: Diagnostic[] }[] = []
+        const exportPrefix = project.manifest.export.replace(/\\/g, "/").replace(/\/+$/, "")
+
+        for (const rel of files) {
+          const entry = loaded.get(rel)!
+          const stem = storyIds.get(rel)!
+          const parseErrors = entry.diagnostics.filter((d) => d.severity === "error")
+          const lintErrors = (
+            workspace ? lintStoryInWorkspace(workspace, stem, entry.story, schema) : lint(entry.story, schema)
+          ).filter((d) => d.severity === "error")
+          const blocking = [...parseErrors, ...lintErrors]
+          if (blocking.length > 0) {
+            const detail = blocking.map((d) => `  ${d.span ? `${d.span.file}:${d.span.line}: ` : ""}${d.message}`).join("\n")
+            errors.push({
+              file: rel,
+              message: `cannot export ${rel}: ${plural(blocking.length, "lint error")}\n${detail}`,
+              diagnostics: blocking,
+            })
+            continue
+          }
+          try {
+            const payload = workspace
+              ? exportStory(entry.story, schema, stem, { workspace })
+              : exportStory(entry.story, schema, stem)
+            const outRel = `${exportPrefix}/${stem}.json`
+            const target = safePath(project, outRel)
+            await writeAtomic(target, JSON.stringify(payload, null, 2) + "\n")
+            exported.push(outRel)
+          } catch (err) {
+            errors.push({ file: rel, message: (err as Error).message, diagnostics: [] })
+          }
+        }
+
+        const lines: string[] = []
+        if (exported.length > 0) {
+          lines.push(`Exported ${plural(exported.length, "story")}:`, ...exported.map((p) => `  ${p}`))
+        }
+        if (errors.length > 0) {
+          lines.push(`Blocked by lint errors (${errors.length}):`, ...errors.map((e) => e.message))
+        }
+        return { text: lines.join("\n"), data: { exported, errors } }
       },
     }),
   ]
@@ -1682,7 +1786,9 @@ export function createRiverTools(project: Project, opts: RiverToolsOptions = {})
     })
   }
 
+  const studioRunner = opts.assetStudioRunner ?? runAssetStudioCli
   tools.push(...boardTools(project, defaultAuthor))
+  tools.push(assetStudioList(project, studioRunner))
   // A job's own server never starts another job, of either kind.
   if (opts.conceptId !== undefined) tools.push(conceptWrite(project, opts.conceptId))
   else if (opts.writingId !== undefined) tools.push(writingWrite(opts.writingId))
@@ -1690,6 +1796,9 @@ export function createRiverTools(project: Project, opts: RiverToolsOptions = {})
     tools.push(conceptRequest(project, defaultAuthor, opts.jobLauncher ?? launchConceptJob))
     tools.push(writingRequest(project, defaultAuthor, opts.writingJobLauncher ?? launchWritingJob))
     tools.push(assetRequest(project, defaultAuthor, opts.assetJobLauncher ?? launchAssetJob))
+    tools.push(assetStudioGenerate(project, studioRunner))
+    tools.push(assetStudioEditSvg(project, studioRunner))
+    tools.push(assetStudioSave(project, studioRunner))
   }
   return tools
 }
@@ -1757,8 +1866,9 @@ function conceptWrite(project: Project, conceptId: string): RiverTool {
 
 const boardName = z.string().regex(/^[a-z0-9_-]{1,64}$/, "a-z, 0-9, _ and -").optional().describe('Board name. Default "main"')
 const entityId = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/, "a card or mark id")
-const IMAGE_FILE = /\.(png|jpe?g|webp|gif)$/i
+const IMAGE_FILE = /\.(png|jpe?g|webp|gif|svg)$/i
 const IMAGE_TYPES: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif" }
+const SVG_TEXT_MAX_CHARS = 32_000
 /** card_view refuses bigger files: an image block that size costs the model more than it shows. */
 const VIEW_MAX_BYTES = 4 * 1024 * 1024
 const VIEW_MAX_IMAGES = 4
@@ -1970,7 +2080,7 @@ function boardTools(project: Project, author: string): RiverTool[] {
     define({
       name: "card_view",
       description:
-        "See an image card: returns the picture itself (a concept render, pending or accepted, a reference image, or a captured frame's images) so you can judge what it shows. Files over 4 MB are refused.",
+        "See an image card: returns raster images (PNG, JPG, WebP, GIF) as image blocks, and SVG cards as sanitized SVG text with parsed dimensions, layers, text nodes and colors. Files over 4 MB are refused.",
       inputSchema: { board: boardName, cardId: entityId },
       mutating: false,
       async run({ board: name, cardId }) {
@@ -1979,9 +2089,12 @@ function boardTools(project: Project, author: string): RiverTool[] {
         if (!card) throw new Error(`no card "${cardId}" on board ${b.name}`)
         const files = (await imageFiles(card)).slice(0, VIEW_MAX_IMAGES)
         const images: { data: string; mimeType: string }[] = []
+        const svgs: { file: string; svg: string; doc: SvgDocumentInfo }[] = []
         for (const rel of files) {
-          const mimeType = IMAGE_TYPES[path.extname(rel).toLowerCase()]
-          if (!mimeType) throw new Error(`${rel} is not a PNG, JPG, WebP or GIF image`)
+          const ext = path.extname(rel).toLowerCase()
+          const isSvg = ext === ".svg"
+          const mimeType = IMAGE_TYPES[ext]
+          if (!isSvg && !mimeType) throw new Error(`${rel} is not a PNG, JPG, WebP, GIF or SVG image`)
           const abs = safePath(project, rel)
           const size = await stat(abs).then((s) => s.size).catch(() => undefined)
           if (size === undefined) {
@@ -1993,9 +2106,33 @@ function boardTools(project: Project, author: string): RiverTool[] {
             throw new Error(`${rel} does not exist.${wait}`)
           }
           if (size > VIEW_MAX_BYTES) throw new Error(`${rel} is ${(size / 1024 / 1024).toFixed(1)} MB; card_view shows images up to 4 MB`)
-          images.push({ data: (await readFile(abs)).toString("base64"), mimeType })
+          if (isSvg) {
+            const clean = sanitizeSvg(await readFile(abs, "utf8"))
+            svgs.push({ file: rel, svg: clean, doc: parseSvgDocument(clean) })
+          } else {
+            images.push({ data: (await readFile(abs)).toString("base64"), mimeType: mimeType! })
+          }
         }
-        return { text: `${card.id} (${card.kind}${card.label ? ` ${card.label}` : ""}${card.caption ? `, "${card.caption}"` : ""}): ${files.join(", ")}`, data: { card, files }, images }
+        const lines = [`${card.id} (${card.kind}${card.label ? ` ${card.label}` : ""}${card.caption ? `, "${card.caption}"` : ""}): ${files.join(", ")}`]
+        for (const item of svgs) {
+          const { doc } = item
+          lines.push(
+            `SVG ${item.file}: ${doc.width}x${doc.height} (viewBox "${doc.viewBox}"), ${plural(doc.layers.length, "layer")}, ${plural(doc.texts.length, "text node")}${doc.colors.length ? `, colors: ${doc.colors.join(", ")}` : ""}`,
+          )
+          for (const layer of doc.layers) {
+            lines.push(`  layer ${layer.id}: ${layer.visible ? "visible" : "hidden"}, ${plural(layer.elementCount, "element")}`)
+          }
+          for (const node of doc.texts) {
+            lines.push(`  text[${node.index}]: "${node.text}"${node.fontFamily ? ` font=${node.fontFamily}` : ""}${node.fill ? ` fill=${node.fill}` : ""}`)
+          }
+          const body = item.svg.length > SVG_TEXT_MAX_CHARS ? `${item.svg.slice(0, SVG_TEXT_MAX_CHARS)}\n<!-- truncated -->` : item.svg
+          lines.push(body)
+        }
+        return {
+          text: lines.join("\n"),
+          data: { card, files, ...(svgs.length > 0 ? { svgs } : {}) },
+          images,
+        }
       },
     }),
 
@@ -2071,10 +2208,10 @@ function boardTools(project: Project, author: string): RiverTool[] {
     define({
       name: "board_add_card",
       description:
-        "Add an image card for a file under the project (a PNG, JPG, WebP or GIF); it never covers another card. With answers (a mark id) the card joins the row of options " +
+        "Add an image card for a file under the project (a PNG, JPG, WebP, GIF or SVG); it never covers another card. With answers (a mark id) the card joins the row of options " +
         "beside your note answering that mark, labelled A, B, C..., with an arrow note -> card (add the note first). Otherwise it goes right of near, or under everything. " +
         "A frame from .river/captures/ becomes a frame card; a render of a River concept job (.river/jobs/<job>/render_<v>.png, or concepts/<id>/concept_<v>.png once accepted) " +
-        "a concept card; these need no licence. Any other image (a reference you found, a PNG you made) is a reference card and needs source.licence. Returns the card id.",
+        "a concept card; these need no licence. Any other image (a reference you found, an image you made) is a reference card and needs source.licence. Returns the card id.",
       inputSchema: {
         board: boardName,
         file: relPath.describe("Image file relative to the project root"),
@@ -2091,7 +2228,7 @@ function boardTools(project: Project, author: string): RiverTool[] {
       async run({ board: name, file, caption, label, answers, near, source }) {
         const rel = normalizeRel(file)
         if (!rel) throw new Error(`"${file}" must be relative to the project root, without '..'`)
-        if (!IMAGE_FILE.test(rel)) throw new Error(`${rel} is not an image (png, jpg, webp or gif)`)
+        if (!IMAGE_FILE.test(rel)) throw new Error(`${rel} is not an image (png, jpg, webp, gif or svg)`)
         if (!existsSync(safePath(project, rel))) throw new Error(`${rel} does not exist`)
         if (answers !== undefined && near !== undefined) throw new Error("pass answers or near, not both")
         const kind = await imageCard(rel)
@@ -2286,14 +2423,17 @@ function assetRequest(project: Project, author: string, launch: AssetJobLauncher
       palette: z.array(z.string().regex(/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i)).max(12).optional().describe("Exact HEX color palette constraints"),
       outlineColor: z.string().regex(/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i).optional().describe("Exact HEX outline color"),
       fontFamily: z.string().max(100).optional().describe("Target font family name for live typography"),
+      typographyStyle: z.string().max(200).optional().describe("Typography style guidance (e.g. bold geometric display)"),
       lighting: z.enum(SCENE_LIGHTING_MODES).optional().describe("Adaptive lighting mode"),
       shadows: z.enum(SCENE_SHADOW_MODES).optional().describe("Adaptive dynamic shadow mode"),
       reflections: z.enum(SCENE_REFLECTION_MODES).optional().describe("Adaptive scene reflection mode"),
       surfaceConformance: z.boolean().optional().describe("Conform decals/graphics to curved or textured 3D surfaces"),
+      atmosphere: z.string().max(200).optional().describe("Scene atmosphere / mood lighting guidance"),
+      apiMode: z.enum(["interactions", "generateContent"]).optional().describe("Gemini API mode override"),
       targetDir: relPath.optional().describe('Target folder inside the project on accept (default "assets/generated")'),
     },
     mutating: true,
-    async run({ board: name, markId, provider, model, count, aspectRatio, size, background, format, category, palette, outlineColor, fontFamily, lighting, shadows, reflections, surfaceConformance, targetDir }) {
+    async run({ board: name, markId, provider, model, count, aspectRatio, size, background, format, category, palette, outlineColor, fontFamily, typographyStyle, lighting, shadows, reflections, surfaceConformance, atmosphere, apiMode, targetDir }) {
       const b = name ?? DEFAULT_BOARD
       const mark = (await loadBoard(root, b)).marks.find((m) => m.id === markId)
       if (!mark) throw new Error(`no mark "${markId}" on board ${b}`)
@@ -2315,10 +2455,13 @@ function assetRequest(project: Project, author: string, launch: AssetJobLauncher
         ...(palette?.length ? { palette } : {}),
         ...(outlineColor ? { outlineColor } : {}),
         ...(fontFamily ? { fontFamily } : {}),
+        ...(typographyStyle ? { typographyStyle } : {}),
         ...(lighting ? { lighting } : {}),
         ...(shadows ? { shadows } : {}),
         ...(reflections ? { reflections } : {}),
         ...(surfaceConformance ? { surfaceConformance: true } : {}),
+        ...(atmosphere ? { atmosphere } : {}),
+        ...(apiMode ? { apiMode } : {}),
         ...(targetDir ? { targetDir } : {}),
       })
       const job = await loadJob(root, jobId).catch(() => undefined)
@@ -2329,6 +2472,279 @@ function assetRequest(project: Project, author: string, launch: AssetJobLauncher
           "The mark now follows the job: do not reply on it with a status. board_read shows the pending asset cards; card_view shows generated images once ready.",
         ].join("\n"),
         data: { jobId, log: started.log },
+      }
+    },
+  })
+}
+
+const studioSessionId = z.string().regex(/^s_[a-z0-9_-]{1,40}$/i, "a studio session id (s_...)")
+const studioTurnId = z.string().regex(/^t_[a-z0-9_-]{1,32}$/i, "a studio turn id (t_...)")
+const hexColor = z.string().regex(/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i, "a HEX color like #00f5d4")
+
+interface StudioTurnSummary {
+  id: string
+  index: number
+  prompt: string
+  file: string
+  mimeType: string
+  width: number
+  height: number
+  provider: string
+  model: string
+  exportedPaths?: string[]
+}
+
+interface StudioSessionSummary {
+  id: string
+  title: string
+  updatedAt: string
+  turns: StudioTurnSummary[]
+}
+
+/** asset_studio_list: list Asset Studio sessions, or inspect one session/turn in detail. */
+function assetStudioList(project: Project, runStudio: AssetStudioRunner): RiverTool {
+  const root = project.root
+  return define({
+    name: "asset_studio_list",
+    description:
+      "List multi-turn Asset Studio sessions, or inspect one session (and optionally one turn, including parsed SVG layers, text nodes and colors for SVG turns).",
+    inputSchema: {
+      sessionId: studioSessionId.optional().describe("Inspect this session in detail; omit to list all sessions"),
+      turnId: studioTurnId.optional().describe("With sessionId, inspect one turn (includes SVG metadata for SVG turns)"),
+    },
+    mutating: false,
+    async run({ sessionId, turnId }) {
+      if (turnId !== undefined && sessionId === undefined) {
+        throw new Error("asset_studio_list: pass sessionId together with turnId")
+      }
+      if (sessionId !== undefined) {
+        const args = [`--session=${sessionId}`, ...(turnId ? [`--turn=${turnId}`] : [])]
+        const data = (await runStudio(root, "show", args)) as {
+          session: StudioSessionSummary
+          turn?: StudioTurnSummary
+          doc?: SvgDocumentInfo
+        }
+        const lines = [`Session ${data.session.id} "${data.session.title}" (${plural(data.session.turns.length, "turn")})`]
+        const turns = data.turn ? [data.turn] : data.session.turns
+        for (const t of turns) {
+          lines.push(`  turn #${t.index} ${t.id}: ${t.file} (${t.width}x${t.height}, ${t.mimeType}, ${t.provider}/${t.model}) — ${t.prompt}`)
+          if (t.exportedPaths?.length) lines.push(`    saved: ${t.exportedPaths.join(", ")}`)
+        }
+        if (data.doc) {
+          lines.push(
+            `  SVG: ${data.doc.width}x${data.doc.height} viewBox="${data.doc.viewBox}", ${plural(data.doc.layers.length, "layer")}, ${plural(data.doc.texts.length, "text node")}`,
+          )
+          for (const l of data.doc.layers) lines.push(`    layer ${l.id}: ${l.visible ? "visible" : "hidden"} (${plural(l.elementCount, "element")})`)
+          for (const tx of data.doc.texts) lines.push(`    text[${tx.index}]: "${tx.text}"${tx.fontFamily ? ` font=${tx.fontFamily}` : ""}${tx.fill ? ` fill=${tx.fill}` : ""}`)
+        }
+        return { text: lines.join("\n"), data }
+      }
+      const data = (await runStudio(root, "list", [])) as { sessions: StudioSessionSummary[] }
+      const sessions = data.sessions ?? []
+      if (sessions.length === 0) return { text: "No Asset Studio sessions yet.", data }
+      const lines = sessions.flatMap((s) => [
+        `${s.id}  "${s.title}"  (${plural(s.turns.length, "turn")}, updated ${s.updatedAt})`,
+        ...s.turns.map((t) => `  #${t.index} ${t.id}  ${t.file} (${t.width}x${t.height}, ${t.mimeType})  ${t.prompt}`),
+      ])
+      return { text: lines.join("\n"), data }
+    },
+  })
+}
+
+/** asset_studio_generate: generate or refine an Asset Studio turn via `river asset-studio generate`. */
+function assetStudioGenerate(project: Project, runStudio: AssetStudioRunner): RiverTool {
+  const root = project.root
+  return define({
+    name: "asset_studio_generate",
+    description:
+      "Generate a new Asset Studio image or layered SVG turn, or refine an existing studio session (chaining previousInteractionId and the prior turn's reference image for consistency). Nothing enters the project's assets folder until asset_studio_save is called.",
+    inputSchema: {
+      prompt: z.string().min(1).max(4000).describe("Generation or iterative edit prompt"),
+      sessionId: studioSessionId.optional().describe("Existing studio session id to continue"),
+      fromTurnId: studioTurnId.optional().describe("Specific parent turn inside sessionId to branch or refine from"),
+      title: z.string().max(120).optional().describe("Optional title for a new session"),
+      references: z.array(relPath).max(4).optional().describe("Optional reference image paths relative to the project root"),
+      provider: z.string().min(1).max(40).optional().describe('Image provider id (default from river.json or "gemini")'),
+      model: modelId.optional().describe('Image model id (default from river.json or "gemini-nano-banana-3")'),
+      aspectRatio: z.enum(IMAGE_ASPECT_RATIOS).optional(),
+      size: z.enum(IMAGE_SIZES).optional(),
+      background: z.enum(IMAGE_BACKGROUNDS).optional(),
+      format: z.enum(ASSET_OUTPUT_FORMATS).optional(),
+      category: z.enum(ASSET_CATEGORIES).optional(),
+      palette: z.array(hexColor).max(12).optional(),
+      outlineColor: hexColor.optional(),
+      fontFamily: z.string().max(100).optional(),
+      typographyStyle: z.string().max(200).optional(),
+      lighting: z.enum(SCENE_LIGHTING_MODES).optional(),
+      shadows: z.enum(SCENE_SHADOW_MODES).optional(),
+      reflections: z.enum(SCENE_REFLECTION_MODES).optional(),
+      surfaceConformance: z.boolean().optional(),
+      atmosphere: z.string().max(200).optional(),
+      apiMode: z.enum(["interactions", "generateContent"]).optional(),
+      useBrief: z.boolean().optional().describe("Include .river/brief.md in the prompt. Default true"),
+    },
+    mutating: true,
+    async run(input) {
+      if (input.fromTurnId && !input.sessionId) {
+        throw new Error("asset_studio_generate: fromTurnId requires sessionId")
+      }
+      const args: string[] = [`--prompt=${input.prompt}`]
+      if (input.sessionId) args.push(`--session=${input.sessionId}`)
+      if (input.fromTurnId) args.push(`--from-turn=${input.fromTurnId}`)
+      if (input.title) args.push(`--title=${input.title}`)
+      for (const rawRef of input.references ?? []) {
+        const rel = normalizeRel(rawRef)
+        if (!rel) throw new Error(`reference "${rawRef}" must be relative to the project root`)
+        safePath(project, rel)
+        args.push(`--ref=${rel}`)
+      }
+      if (input.provider) args.push(`--provider=${input.provider}`)
+      if (input.model) args.push(`--model=${input.model}`)
+      if (input.aspectRatio) args.push(`--aspect=${input.aspectRatio}`)
+      if (input.size) args.push(`--size=${input.size}`)
+      if (input.background) args.push(`--background=${input.background}`)
+      if (input.format) args.push(`--format=${input.format}`)
+      if (input.category) args.push(`--category=${input.category}`)
+      if (input.palette?.length) args.push(`--palette=${input.palette.join(",")}`)
+      if (input.outlineColor) args.push(`--outline=${input.outlineColor}`)
+      if (input.fontFamily) args.push(`--font=${input.fontFamily}`)
+      if (input.typographyStyle) args.push(`--typography=${input.typographyStyle}`)
+      if (input.lighting) args.push(`--lighting=${input.lighting}`)
+      if (input.shadows) args.push(`--shadows=${input.shadows}`)
+      if (input.reflections) args.push(`--reflections=${input.reflections}`)
+      if (input.surfaceConformance) args.push("--surface-conform")
+      if (input.atmosphere) args.push(`--atmosphere=${input.atmosphere}`)
+      if (input.apiMode) args.push(`--api-mode=${input.apiMode}`)
+      if (input.useBrief === false) args.push("--no-brief")
+
+      const data = (await runStudio(root, "generate", args)) as {
+        session: StudioSessionSummary
+        turn: StudioTurnSummary
+        doc?: SvgDocumentInfo
+      }
+      const lines = [
+        `Generated studio turn #${data.turn.index} (${data.turn.id}) in session ${data.session.id} "${data.session.title}": ${data.turn.file} (${data.turn.width}x${data.turn.height}, ${data.turn.mimeType}, ${data.turn.provider}/${data.turn.model}).`,
+      ]
+      if (data.doc) {
+        lines.push(`SVG layers (${data.doc.layers.length}): ${data.doc.layers.map((l) => l.id).join(", ") || "(none)"}; text nodes: ${data.doc.texts.length}.`)
+      }
+      return { text: lines.join("\n"), data }
+    },
+  })
+}
+
+/** asset_studio_edit_svg: apply zero-roundtrip layer, color, typography, or markup edits to an SVG studio turn. */
+function assetStudioEditSvg(project: Project, runStudio: AssetStudioRunner): RiverTool {
+  const root = project.root
+  return define({
+    name: "asset_studio_edit_svg",
+    description:
+      "Edit a layered SVG Asset Studio turn in place without an API call: toggle top-level <g> layer visibility, reorder layers, remap HEX colors, edit live <text> nodes, or supply replacement SVG markup (sanitized before saving).",
+    inputSchema: {
+      sessionId: studioSessionId,
+      turnId: studioTurnId,
+      layerVisibility: z.record(z.string().min(1), z.boolean()).optional().describe("Map of top-level <g> layer id -> visible boolean"),
+      layerOrder: z.array(z.string().min(1)).max(100).optional().describe("Top-level <g> layer ids in bottom-to-top paint order"),
+      colorMap: z.record(hexColor, hexColor).optional().describe("Exact HEX color replacements, e.g. {'#00f5d4': '#ff3b5c'}"),
+      textEdits: z
+        .record(
+          z.string().regex(/^\d+$/, "0-based text node index"),
+          z.object({
+            text: z.string().optional(),
+            fontFamily: z.string().max(100).optional(),
+            fill: z.string().max(40).optional(),
+            fontSize: z.string().max(40).optional(),
+          }),
+        )
+        .optional()
+        .describe("Edits to live <text> elements keyed by 0-based index string"),
+      svg: z.string().max(500_000).optional().describe("Optional replacement SVG markup"),
+    },
+    mutating: true,
+    async run({ sessionId, turnId, layerVisibility, layerOrder, colorMap, textEdits, svg }) {
+      const hasEdits =
+        layerVisibility !== undefined || layerOrder !== undefined || colorMap !== undefined || textEdits !== undefined
+      if (!hasEdits && svg === undefined) {
+        throw new Error("asset_studio_edit_svg: pass at least one of layerVisibility, layerOrder, colorMap, textEdits, or svg")
+      }
+      const args: string[] = [`--session=${sessionId}`, `--turn=${turnId}`]
+      const tempFiles: string[] = []
+      try {
+        if (svg !== undefined) {
+          const tmpSvg = path.join(tmpdir(), `river-studio-svg-${process.pid}-${randomBytes(6).toString("hex")}.svg`)
+          await writeFile(tmpSvg, svg, { encoding: "utf8", mode: 0o600 })
+          tempFiles.push(tmpSvg)
+          args.push(`--svg-file=${tmpSvg}`)
+        }
+        if (hasEdits) {
+          const editsJson = JSON.stringify({
+            ...(layerVisibility !== undefined ? { layerVisibility } : {}),
+            ...(layerOrder !== undefined ? { layerOrder } : {}),
+            ...(colorMap !== undefined ? { colorMap } : {}),
+            ...(textEdits !== undefined ? { textEdits } : {}),
+          })
+          if (editsJson.length > 4000) {
+            const tmpEdits = path.join(tmpdir(), `river-studio-edits-${process.pid}-${randomBytes(6).toString("hex")}.json`)
+            await writeFile(tmpEdits, editsJson, { encoding: "utf8", mode: 0o600 })
+            tempFiles.push(tmpEdits)
+            args.push(`--edits-file=${tmpEdits}`)
+          } else {
+            args.push(`--edits=${editsJson}`)
+          }
+        }
+        const data = (await runStudio(root, "edit-svg", args)) as {
+          session: StudioSessionSummary
+          turn: StudioTurnSummary
+          doc: SvgDocumentInfo
+        }
+        const text = `Updated SVG turn ${data.turn.id} in session ${data.session.id} (${data.doc.width}x${data.doc.height}, ${plural(data.doc.layers.length, "layer")}, ${plural(data.doc.texts.length, "text node")}).`
+        return { text, data }
+      } finally {
+        for (const tmp of tempFiles) await rm(tmp, { force: true }).catch(() => {})
+      }
+    },
+  })
+}
+
+/** asset_studio_save: export a studio turn into the project's assets folder. */
+function assetStudioSave(project: Project, runStudio: AssetStudioRunner): RiverTool {
+  const root = project.root
+  return define({
+    name: "asset_studio_save",
+    description: "Export a finished Asset Studio turn (PNG, edited SVG, WebP, or JPEG) into the game project's assets folder.",
+    inputSchema: {
+      sessionId: studioSessionId,
+      turnId: studioTurnId,
+      outFile: relPath.optional().describe("Optional output path relative to the project root (e.g. assets/generated/hero.png)"),
+      targetDir: relPath.optional().describe("Optional target folder relative to the project root when outFile is omitted"),
+      overwrite: z.boolean().optional().describe("Allow overwriting an existing file at outFile. Default false"),
+    },
+    mutating: true,
+    async run({ sessionId, turnId, outFile, targetDir, overwrite }) {
+      const args: string[] = [`--session=${sessionId}`, `--turn=${turnId}`]
+      if (outFile !== undefined) {
+        const rel = normalizeRel(outFile)
+        if (!rel) throw new Error(`outFile "${outFile}" must be relative to the project root`)
+        safePath(project, rel)
+        args.push(`--out=${rel}`)
+      }
+      if (targetDir !== undefined) {
+        const rel = normalizeRel(targetDir)
+        if (!rel) throw new Error(`targetDir "${targetDir}" must be relative to the project root`)
+        safePath(project, rel)
+        args.push(`--target-dir=${rel}`)
+      }
+      if (overwrite) args.push("--overwrite")
+      const data = (await runStudio(root, "save", args)) as {
+        file: string
+        absPath: string
+        mimeType: string
+        width: number
+        height: number
+      }
+      return {
+        text: `Saved studio turn ${turnId} (session ${sessionId}) to ${data.file} (${data.width}x${data.height}, ${data.mimeType}).`,
+        data,
       }
     },
   })

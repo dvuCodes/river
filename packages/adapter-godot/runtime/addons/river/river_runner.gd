@@ -12,6 +12,10 @@ signal storylet_drawn(passage_id: String)
 signal cross_story_requested(story_id: String, passage_id: String)
 
 const RETURN_TARGET: String = "@return"
+const DEFAULT_MAX_HISTORY: int = 50
+
+## Maximum number of history entries serialized by to_dict() (<= 0 disables the cap).
+var max_history: int = DEFAULT_MAX_HISTORY
 
 var _story: RiverStory = null
 var _history: Array[Dictionary] = []
@@ -74,17 +78,26 @@ func get_state() -> Dictionary:
 	return (_top()["state"] as Dictionary).duplicate(true)
 
 
-func set_var(name: String, value: Variant) -> void:
+func set_var(name: String, value: Variant) -> bool:
 	if _story == null or _history.is_empty():
 		push_error("RiverRunner.set_var: runner has not been started")
-		return
+		return false
+	if not _story.state_schema.has(name):
+		push_error("RiverRunner.set_var: unknown variable '%s'" % name)
+		return false
+	var decl: Dictionary = _var_decl(name)
+	var validated: Array = _validate_set_var(name, value, decl)
+	if not bool(validated[0]):
+		push_error("RiverRunner.set_var: %s" % str(validated[1]))
+		return false
+	var settled: Variant = validated[1]
 	var top: Dictionary = _top()
 	var st: Dictionary = top["state"] as Dictionary
 	var old_value: Variant = st.get(name, null)
-	var settled: Variant = _settle_var_value(name, value)
 	st[name] = settled
 	if not _values_equal(old_value, settled):
 		state_changed.emit(name, old_value, settled)
+	return true
 
 
 func get_visits() -> Dictionary:
@@ -404,28 +417,7 @@ func trigger_interrupt(passage_id: String) -> bool:
 		if not _eval_cond_internal(when_v as Dictionary, _current_state(), _current_visits()):
 			return false
 
-	var from_pid: String = current_id()
-	var prev_state: Dictionary = _current_state()
-	var next_visits: Dictionary = _current_visits().duplicate(true)
-	next_visits[passage_id] = int(next_visits.get(passage_id, 0)) + 1
-	var on_enter_v: Variant = target.get("onEnter", [])
-	var next_state: Dictionary = apply_effects(prev_state, on_enter_v as Array if on_enter_v is Array else [])
-
-	_history.append({
-		"passage_id": passage_id,
-		"state": next_state.duplicate(true),
-		"visits": next_visits,
-		"used_once": _current_used_once().duplicate(true),
-		"return_to": from_pid,
-		"turn": _current_turn(),
-		"cooldowns": _current_cooldowns().duplicate(true),
-	})
-
-	_emit_state_diffs(prev_state, next_state)
-	passage_entered.emit(passage_id, target)
-	_emit_cues(target.get("cues", []))
-	if is_over():
-		story_ended.emit(passage_id, bool(target.get("ending", false)))
+	_enter_detour(passage_id, 0, _current_cooldowns())
 	return true
 
 
@@ -538,10 +530,14 @@ func get_blocks() -> Array[Dictionary]:
 	return result
 
 
-func to_dict() -> Dictionary:
+func to_dict(history_limit: int = -1) -> Dictionary:
+	var limit: int = history_limit if history_limit >= 0 else max_history
+	var start_idx: int = 0
+	if limit > 0 and _history.size() > limit:
+		start_idx = _history.size() - limit
 	var hist_copy: Array[Dictionary] = []
-	for step: Dictionary in _history:
-		hist_copy.append(step.duplicate(true))
+	for i: int in range(start_idx, _history.size()):
+		hist_copy.append(_history[i].duplicate(true))
 	return {
 		"version": 1,
 		"story_id": _story.story_id if _story != null else "",
@@ -724,7 +720,18 @@ func _current_passage_visits() -> int:
 
 
 func _once_key(passage_id: String, choice_index: int) -> String:
-	return "%s:%d" % [passage_id, choice_index]
+	return "%s#%d" % [passage_id, choice_index]
+
+
+func _normalize_once_key(raw_key: String) -> String:
+	if raw_key.contains("#"):
+		return raw_key
+	var colon_idx: int = raw_key.rfind(":")
+	if colon_idx > 0:
+		var suffix: String = raw_key.substr(colon_idx + 1)
+		if suffix.is_valid_int() and int(suffix) >= 0:
+			return "%s#%s" % [raw_key.substr(0, colon_idx), suffix]
+	return raw_key
 
 
 func _var_decl(var_name: String) -> Dictionary:
@@ -754,6 +761,40 @@ func _settle_number(v: float, decl: Dictionary) -> Variant:
 	if var_type == "int":
 		return int(out)
 	return out
+
+
+func _validate_set_var(name: String, value: Variant, decl: Dictionary) -> Array:
+	var var_type: String = str(decl.get("type", ""))
+	match var_type:
+		"int":
+			if not (value is int or value is float):
+				return [false, "%s is an int" % name]
+			var f: float = float(value)
+			if is_nan(f) or is_inf(f) or f != floor(f):
+				return [false, "%s is an int" % name]
+			return [true, _settle_number(f, decl)]
+		"number":
+			if not (value is int or value is float):
+				return [false, "%s is a number" % name]
+			var nf: float = float(value)
+			if is_nan(nf) or is_inf(nf):
+				return [false, "%s is a number" % name]
+			return [true, _settle_number(nf, decl)]
+		"bool":
+			if not (value is bool):
+				return [false, "%s is a bool" % name]
+			return [true, value as bool]
+		"enum":
+			if not (value is String):
+				return [false, "%s must be a valid enum string" % name]
+			var allowed_v: Variant = decl.get("values", [])
+			if allowed_v is Array:
+				var allowed: Array = allowed_v as Array
+				if not allowed.has(value):
+					return [false, "%s must be one of %s" % [name, str(allowed)]]
+			return [true, value as String]
+		_:
+			return [true, value]
 
 
 func _settle_var_value(var_name: String, value: Variant) -> Variant:
@@ -801,7 +842,12 @@ func _normalize_step(raw_step: Dictionary) -> Dictionary:
 		var raw_once: Dictionary = raw_once_v as Dictionary
 		for k_v: Variant in raw_once.keys():
 			if bool(raw_once[k_v]):
-				norm_once[str(k_v)] = true
+				norm_once[_normalize_once_key(str(k_v))] = true
+	elif raw_once_v is Array:
+		for k_v: Variant in (raw_once_v as Array):
+			var k_s: String = str(k_v)
+			if k_s != "":
+				norm_once[_normalize_once_key(k_s)] = true
 
 	var raw_cds_v: Variant = raw_step.get("cooldowns", {})
 	var norm_cds: Dictionary = {}
@@ -1019,7 +1065,15 @@ func _wrap_cond(cond: Dictionary) -> String:
 
 # --- Inline reactive template renderer ---
 
-func _render_template(text: String) -> String:
+func _is_ws(ch: String) -> bool:
+	return ch == " " or ch == "\t" or ch == "\r" or ch == "\n"
+
+
+func _is_ident_char(code: int) -> bool:
+	return (code >= 65 and code <= 90) or (code >= 97 and code <= 122) or (code >= 48 and code <= 57) or code == 95 or code == 46
+
+
+func _render_template(text: String, nested: bool = false) -> String:
 	var out: String = ""
 	var i: int = 0
 	var n: int = text.length()
@@ -1027,9 +1081,15 @@ func _render_template(text: String) -> String:
 		var ch: String = text.substr(i, 1)
 		if ch == "\\" and i + 1 < n:
 			var nxt: String = text.substr(i + 1, 1)
-			if nxt == "{" or nxt == "}":
+			if nxt == "{" or nxt == "}" or (nested and (nxt == "|" or nxt == "\\")):
 				out += nxt
 				i += 2
+				continue
+		if ch == "[" and i + 1 < n and text.substr(i + 1, 1) == "[":
+			var link_end: int = text.find("]]", i + 2)
+			if link_end != -1:
+				out += text.substr(i, link_end + 2 - i)
+				i = link_end + 2
 				continue
 		if ch == "{":
 			var close_idx: int = _find_matching_brace(text, i)
@@ -1055,6 +1115,12 @@ func _find_matching_brace(text: String, open_idx: int) -> int:
 		if ch == "\\" and i + 1 < n:
 			i += 2
 			continue
+		if ch == "[" and i + 1 < n and text.substr(i + 1, 1) == "[":
+			var link_end: int = text.find("]]", i + 2)
+			if link_end == -1:
+				return -1
+			i = link_end + 2
+			continue
 		if ch == "{":
 			depth += 1
 		elif ch == "}":
@@ -1076,6 +1142,11 @@ func _split_top_level(text: String, sep: String) -> Array[String]:
 		if ch == "\\" and i + 1 < n:
 			i += 2
 			continue
+		if ch == "[" and i + 1 < n and text.substr(i + 1, 1) == "[":
+			var link_end: int = text.find("]]", i + 2)
+			if link_end != -1:
+				i = link_end + 2
+				continue
 		if ch == "{":
 			depth += 1
 		elif ch == "}":
@@ -1103,6 +1174,11 @@ func _find_top_level_colon(text: String) -> int:
 		if ch == "\"":
 			in_quote = not in_quote
 		elif not in_quote:
+			if ch == "[" and i + 1 < n and text.substr(i + 1, 1) == "[":
+				var link_end: int = text.find("]]", i + 2)
+				if link_end != -1:
+					i = link_end + 2
+					continue
 			if ch == "{":
 				depth += 1
 			elif ch == "}":
@@ -1119,62 +1195,67 @@ func _find_top_level_colon(text: String) -> int:
 	return -1
 
 
+func _match_keyed_template(trimmed: String) -> Array[String]:
+	for kw: String in ["once", "cycle", "shuffle"]:
+		if trimmed.begins_with(kw):
+			var j: int = kw.length()
+			while j < trimmed.length() and _is_ws(trimmed.substr(j, 1)):
+				j += 1
+			if j < trimmed.length() and trimmed.substr(j, 1) == ":":
+				return [kw, trimmed.substr(j + 1)]
+	return []
+
+
 func _eval_template_expr(inner: String) -> String:
+	# {var_name} (untrimmed, matching @river/core)
+	if _is_valid_var_name(inner):
+		var st: Dictionary = _current_state()
+		if st.has(inner):
+			return _format_value(st[inner])
+		return "{%s}" % inner
+
 	var trimmed: String = inner.strip_edges()
 	if trimmed == "":
 		return "{%s}" % inner
 
 	# {when <cond>: <then> | <else>} or {when <cond>: <then>}
-	if trimmed.begins_with("when ") or trimmed.begins_with("when\t"):
+	if trimmed.begins_with("when") and trimmed.length() > 4 and _is_ws(trimmed.substr(4, 1)):
 		var colon_idx: int = _find_top_level_colon(trimmed)
 		if colon_idx != -1:
 			var cond_str: String = trimmed.substr(4, colon_idx - 4).strip_edges()
 			var body: String = trimmed.substr(colon_idx + 1)
 			var branches: Array[String] = _split_top_level(body, "|")
+			if branches.size() > 2:
+				return "{%s}" % inner
 			var parsed_cond: Dictionary = _parse_cond_str(cond_str)
 			if parsed_cond.is_empty():
 				return "{%s}" % inner
 			if eval_cond(parsed_cond):
-				return _render_template(branches[0].strip_edges())
-			if branches.size() >= 2:
-				var else_parts: PackedStringArray = PackedStringArray()
-				for bi: int in range(1, branches.size()):
-					else_parts.append(branches[bi])
-				return _render_template("|".join(else_parts).strip_edges())
+				return _render_template(branches[0].strip_edges(), true)
+			if branches.size() == 2:
+				return _render_template(branches[1].strip_edges(), true)
 			return ""
+		return "{%s}" % inner
 
-	# {once: <text>}
-	if trimmed.begins_with("once:"):
-		var body: String = trimmed.substr(5).strip_edges()
-		if _current_passage_visits() == 1:
-			return _render_template(body)
-		return ""
-
-	# {cycle: A | B | C}
-	if trimmed.begins_with("cycle:"):
-		var body: String = trimmed.substr(6)
+	# {once: <text>}, {cycle: A | B | C}, {shuffle: A | B | C} (optional whitespace before ':')
+	var keyed: Array[String] = _match_keyed_template(trimmed)
+	if keyed.size() == 2:
+		var kw: String = keyed[0]
+		var body: String = keyed[1]
+		if kw == "once":
+			if _current_passage_visits() == 1:
+				return _render_template(body.strip_edges(), true)
+			return ""
 		var options: Array[String] = _split_top_level(body, "|")
 		if options.is_empty():
 			return ""
-		var vcount: int = maxi(_current_passage_visits(), 1)
-		var idx: int = (vcount - 1) % options.size()
-		return _render_template(options[idx].strip_edges())
-
-	# {shuffle: A | B | C}
-	if trimmed.begins_with("shuffle:"):
-		var body: String = trimmed.substr(8)
-		var options: Array[String] = _split_top_level(body, "|")
-		if options.is_empty():
-			return ""
+		if kw == "cycle":
+			var vcount: int = maxi(_current_passage_visits(), 1)
+			var idx: int = (vcount - 1) % options.size()
+			return _render_template(options[idx].strip_edges(), true)
 		var seed_str: String = "%s:%d:%s" % [current_id(), _current_passage_visits(), trimmed]
-		var idx: int = absi(seed_str.hash()) % options.size()
-		return _render_template(options[idx].strip_edges())
-
-	# {var_name}
-	if _is_valid_var_name(trimmed):
-		var st: Dictionary = _current_state()
-		if st.has(trimmed):
-			return _format_value(st[trimmed])
+		var sidx: int = absi(seed_str.hash()) % options.size()
+		return _render_template(options[sidx].strip_edges(), true)
 
 	return "{%s}" % inner
 
@@ -1185,17 +1266,69 @@ func _is_valid_var_name(s: String) -> bool:
 	for i: int in range(s.length()):
 		var code: int = s.unicode_at(i)
 		var is_alpha: bool = (code >= 65 and code <= 90) or (code >= 97 and code <= 122) or code == 95
-		var is_digit: bool = code >= 48 and code <= 57
 		if i == 0:
 			if not is_alpha:
 				return false
 		else:
-			if not (is_alpha or is_digit or code == 46):
+			if not _is_ident_char(code):
 				return false
 	return true
 
 
 # --- Inline condition string parser ---
+
+func _try_read_visit_call(src: String, start: int) -> Dictionary:
+	if start > 0 and _is_ident_char(src.unicode_at(start - 1)):
+		return {}
+	var fn_name: String = ""
+	if src.substr(start, 7) == "visited":
+		fn_name = "visited"
+	elif src.substr(start, 6) == "visits":
+		fn_name = "visits"
+	else:
+		return {}
+	var n: int = src.length()
+	var j: int = start + fn_name.length()
+	while j < n and _is_ws(src.substr(j, 1)):
+		j += 1
+	if j >= n or src.substr(j, 1) != "(":
+		return {}
+	j += 1
+	while j < n and _is_ws(src.substr(j, 1)):
+		j += 1
+	if j >= n:
+		return { "error": true }
+	var pid: String = ""
+	if src.substr(j, 1) == "\"":
+		j += 1
+		while j < n and src.substr(j, 1) != "\"":
+			if src.substr(j, 1) == "\\" and j + 1 < n:
+				j += 1
+			pid += src.substr(j, 1)
+			j += 1
+		if j >= n:
+			return { "error": true }
+		j += 1
+		while j < n and _is_ws(src.substr(j, 1)):
+			j += 1
+		if j >= n or src.substr(j, 1) != ")":
+			return { "error": true }
+		j += 1
+	else:
+		var arg_start: int = j
+		while j < n:
+			var c: String = src.substr(j, 1)
+			if c == ")" or c == "(" or c == "\"":
+				break
+			j += 1
+		if j >= n or src.substr(j, 1) != ")":
+			return { "error": true }
+		pid = src.substr(arg_start, j - arg_start).strip_edges()
+		j += 1
+	if pid == "":
+		return { "error": true }
+	return { "fn": fn_name, "id": pid, "next": j }
+
 
 func _tokenize_cond(src: String) -> Array[Dictionary]:
 	var toks: Array[Dictionary] = []
@@ -1203,8 +1336,15 @@ func _tokenize_cond(src: String) -> Array[Dictionary]:
 	var n: int = src.length()
 	while i < n:
 		var ch: String = src.substr(i, 1)
-		if ch == " " or ch == "\t" or ch == "\r" or ch == "\n":
+		if _is_ws(ch):
 			i += 1
+			continue
+		var visit_call: Dictionary = _try_read_visit_call(src, i)
+		if not visit_call.is_empty():
+			if bool(visit_call.get("error", false)):
+				return []
+			toks.append({ "t": "visit", "fn": str(visit_call["fn"]), "id": str(visit_call["id"]) })
+			i = int(visit_call["next"])
 			continue
 		if ch == "(":
 			toks.append({ "t": "lp" })
@@ -1254,11 +1394,7 @@ func _tokenize_cond(src: String) -> Array[Dictionary]:
 		var is_ident_start: bool = (code >= 65 and code <= 90) or (code >= 97 and code <= 122) or code == 95
 		if is_ident_start:
 			var j: int = i + 1
-			while j < n:
-				var c2: int = src.unicode_at(j)
-				var ok: bool = (c2 >= 65 and c2 <= 90) or (c2 >= 97 and c2 <= 122) or (c2 >= 48 and c2 <= 57) or c2 == 95 or c2 == 46 or c2 == 45
-				if not ok:
-					break
+			while j < n and _is_ident_char(src.unicode_at(j)):
 				j += 1
 			toks.append({ "t": "ident", "v": src.substr(i, j - i) })
 			i = j
@@ -1330,7 +1466,24 @@ func _parse_unary(toks: Array[Dictionary], cursor: Array[int]) -> Dictionary:
 		if inner.is_empty():
 			return {}
 		return { "kind": "not", "term": inner }
-	if str(tok.get("t", "")) == "lp":
+	var tok_t: String = str(tok.get("t", ""))
+	if tok_t == "visit":
+		cursor[0] += 1
+		var fn_name: String = str(tok.get("fn", ""))
+		var pid: String = str(tok.get("id", ""))
+		var op_tok: Dictionary = _peek_tok(toks, cursor)
+		if str(op_tok.get("t", "")) != "op":
+			if fn_name == "visits":
+				return {}
+			return { "kind": "visit", "passageId": pid, "op": ">=", "value": 1 }
+		var op_str: String = str(op_tok.get("v", ""))
+		cursor[0] += 1
+		var val_tok: Dictionary = _peek_tok(toks, cursor)
+		if str(val_tok.get("t", "")) != "num":
+			return {}
+		cursor[0] += 1
+		return { "kind": "visit", "passageId": pid, "op": op_str, "value": val_tok.get("v") }
+	if tok_t == "lp":
 		cursor[0] += 1
 		var grouped: Dictionary = _parse_or(toks, cursor)
 		if grouped.is_empty():
@@ -1339,32 +1492,11 @@ func _parse_unary(toks: Array[Dictionary], cursor: Array[int]) -> Dictionary:
 			return {}
 		cursor[0] += 1
 		return grouped
-	if str(tok.get("t", "")) == "ident":
+	if tok_t == "ident":
 		var ident: String = str(tok.get("v", ""))
 		if ident == "and" or ident == "or" or ident == "not" or ident == "true" or ident == "false":
 			return {}
 		cursor[0] += 1
-		# visited(id) or visits(id) [op num]
-		if (ident == "visited" or ident == "visits") and str(_peek_tok(toks, cursor).get("t", "")) == "lp":
-			cursor[0] += 1
-			var arg_tok: Dictionary = _peek_tok(toks, cursor)
-			var arg_t: String = str(arg_tok.get("t", ""))
-			if arg_t != "ident" and arg_t != "str":
-				return {}
-			var pid: String = str(arg_tok.get("v", ""))
-			cursor[0] += 1
-			if str(_peek_tok(toks, cursor).get("t", "")) != "rp":
-				return {}
-			cursor[0] += 1
-			if ident == "visits" and str(_peek_tok(toks, cursor).get("t", "")) == "op":
-				var op_str: String = str(_peek_tok(toks, cursor).get("v", ""))
-				cursor[0] += 1
-				var val_pair: Array = _parse_value(toks, cursor)
-				if not bool(val_pair[0]):
-					return {}
-				return { "kind": "visit", "passageId": pid, "op": op_str, "value": val_pair[1] }
-			return { "kind": "visit", "passageId": pid, "op": ">=", "value": 1 }
-
 		var next_tok: Dictionary = _peek_tok(toks, cursor)
 		if str(next_tok.get("t", "")) != "op":
 			return { "kind": "cmp", "variable": ident, "op": "==", "value": true }

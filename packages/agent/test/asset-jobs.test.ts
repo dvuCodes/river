@@ -265,6 +265,51 @@ describe("asset jobs", () => {
     expect(Buffer.from(seenRefBytes!)).toEqual(makePng(256, 256, 12))
   })
 
+  it("preserves previousInteractionId across all options on multi-variant revisions (count > 1)", async () => {
+    const parent = await startAssetJob(
+      { workspaceRoot: gameDir, board: "main", markId: mark.id, count: 2 },
+      {
+        generate: async (req) => ({
+          bytes: makePng(256, 256, req.prompt.includes("Option A") ? 11 : 12),
+          mimeType: "image/png",
+          width: 256,
+          height: 256,
+          provider: "gemini",
+          model: "gemini-nano-banana-3",
+          interactionId: req.prompt.includes("Option A") ? "int_a" : "int_b",
+        }),
+      },
+    )
+    await replyToMark(gameDir, "main", mark.id, "you", "Give 3 mossier variations of option B")
+
+    const seenPrevIds: (string | undefined)[] = []
+    let seq = 0
+    const rev = await reviseAssetJob(
+      gameDir,
+      parent.id,
+      { fromVariant: "b", count: 3 },
+      {
+        generate: async (req) => {
+          seq++
+          seenPrevIds.push(req.previousInteractionId)
+          return {
+            bytes: makePng(256, 256, 30 + seq),
+            mimeType: "image/png",
+            width: 256,
+            height: 256,
+            provider: "gemini",
+            model: "gemini-nano-banana-3",
+            interactionId: `int_rev_multi_${seq}`,
+          }
+        },
+      },
+    )
+    expect(rev.parentJobId).toBe(parent.id)
+    expect(rev.status).toBe("answered")
+    expect(rev.assets).toHaveLength(3)
+    expect(seenPrevIds).toEqual(["int_b", "int_b", "int_b"])
+  })
+
   it("aborts live generation on dismiss, logs dismiss reasons to brief.md, and rejects tampered PNGs", async () => {
     let sawAbort = false
     let notifyStarted!: () => void

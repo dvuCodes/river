@@ -11,7 +11,10 @@
  *   the answer comes from the same policy as the SDK backend (decideToolCall).
  */
 import { execFile, spawn, type ChildProcess } from "node:child_process"
+import { randomBytes } from "node:crypto"
 import { existsSync, statSync } from "node:fs"
+import { rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
 import path from "node:path"
 import { createInterface } from "node:readline"
 import type { MessageMapper } from "./events"
@@ -21,6 +24,9 @@ import { systemPrompt, turnContext } from "./prompts"
 import type { AgentTurnRequest, ClaudeCodeStatus } from "./types"
 
 export const APPROVAL_TOOL = `${MCP_PREFIX}approval_prompt`
+
+/** Above this length, runClaudeCodeProcess passes the system prompt via --append-system-prompt-file to stay well below Windows' 32k argv limit. */
+export const INLINE_SYSTEM_PROMPT_MAX = 6000
 
 type Env = Record<string, string | undefined>
 
@@ -122,6 +128,8 @@ export interface ClaudeArgsOptions {
   mcpLaunch?: McpLaunch
   maxTurns?: number
   effort?: string
+  /** Temp file containing the appended system prompt (used via --append-system-prompt-file for long prompts). */
+  systemPromptFile?: string
 }
 
 /** The MCP config River passes inline: only the "river" server, with approval_prompt switched on. */
@@ -156,7 +164,7 @@ export function buildClaudeCodeArgs(req: AgentTurnRequest, o: ClaudeArgsOptions)
     // Read/Glob/Grep are not pre-allowed on purpose (see options.ts); in-root reads need no approval anyway.
     `--allowedTools=${preAllowedTools(req.mode).join(",")}`,
     `--disallowedTools=${DISALLOWED_BUILTINS.join(",")}`,
-    `--append-system-prompt=${systemPrompt(req)}`,
+    o.systemPromptFile ? `--append-system-prompt-file=${o.systemPromptFile}` : `--append-system-prompt=${systemPrompt(req)}`,
     // A resumed session may change mode; render the mode prompt fresh.
     "--system-prompt-snapshot=off",
     `--max-turns=${o.maxTurns ?? 40}`,
@@ -226,59 +234,71 @@ export async function runClaudeCodeProcess(
 ): Promise<{ code: number | null; stderr: string }> {
   const base = deps.baseEnv ?? process.env
   const cmd = resolveClaudeCommand(deps.claudePath ?? req.claudePath, base)
-  const args = [
-    ...cmd.prefixArgs,
-    ...buildClaudeCodeArgs(req, {
-      root,
-      approvalPipe,
-      ...(deps.mcpLaunch ? { mcpLaunch: deps.mcpLaunch } : {}),
-      ...(deps.maxTurns ? { maxTurns: deps.maxTurns } : {}),
-      ...(deps.effort ? { effort: deps.effort } : {}),
-    }),
-  ]
-  // MCP calls past 2 minutes would move to the background; a capture or an approval can take longer.
-  const env = { ...claudeCodeEnv(base), CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: "0", ...cmd.env }
-  const child = spawn(cmd.command, args, {
-    cwd: root,
-    env,
-    stdio: ["pipe", "pipe", "pipe"],
-    windowsHide: true,
-    detached: process.platform !== "win32",
-  })
-
-  let stderr = ""
-  child.stderr!.setEncoding("utf8")
-  child.stderr!.on("data", (d: string) => {
-    stderr = (stderr + d).slice(-4000)
-  })
-  child.stdin!.on("error", () => {})
-  child.stdin!.end(claudeCodeStdin(req), "utf8")
-
-  const onAbort = () => killTree(child)
-  if (signal.aborted) onAbort()
-  else signal.addEventListener("abort", onAbort, { once: true })
-
-  const lines = createInterface({ input: child.stdout!, crlfDelay: Infinity })
-  lines.on("line", (line) => {
-    const t = line.trim()
-    if (!t.startsWith("{")) return
-    let msg: unknown
-    try {
-      msg = JSON.parse(t)
-    } catch {
-      return
-    }
-    mapper.handle(msg)
-  })
+  const promptText = systemPrompt(req)
+  let tempPromptFile: string | undefined
+  if (promptText.length > INLINE_SYSTEM_PROMPT_MAX) {
+    tempPromptFile = path.join(tmpdir(), `river-sysprompt-${process.pid}-${randomBytes(6).toString("hex")}.txt`)
+    await writeFile(tempPromptFile, promptText, { encoding: "utf8", mode: 0o600 })
+  }
 
   try {
-    return await new Promise((resolve, reject) => {
-      child.once("error", reject)
-      child.once("close", (code) => resolve({ code, stderr }))
+    const args = [
+      ...cmd.prefixArgs,
+      ...buildClaudeCodeArgs(req, {
+        root,
+        approvalPipe,
+        ...(deps.mcpLaunch ? { mcpLaunch: deps.mcpLaunch } : {}),
+        ...(deps.maxTurns ? { maxTurns: deps.maxTurns } : {}),
+        ...(deps.effort ? { effort: deps.effort } : {}),
+        ...(tempPromptFile ? { systemPromptFile: tempPromptFile } : {}),
+      }),
+    ]
+    // MCP calls past 2 minutes would move to the background; a capture or an approval can take longer.
+    const env = { ...claudeCodeEnv(base), CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: "0", ...cmd.env }
+    const child = spawn(cmd.command, args, {
+      cwd: root,
+      env,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+      detached: process.platform !== "win32",
     })
+
+    let stderr = ""
+    child.stderr!.setEncoding("utf8")
+    child.stderr!.on("data", (d: string) => {
+      stderr = (stderr + d).slice(-4000)
+    })
+    child.stdin!.on("error", () => {})
+    child.stdin!.end(claudeCodeStdin(req), "utf8")
+
+    const onAbort = () => killTree(child)
+    if (signal.aborted) onAbort()
+    else signal.addEventListener("abort", onAbort, { once: true })
+
+    const lines = createInterface({ input: child.stdout!, crlfDelay: Infinity })
+    lines.on("line", (line) => {
+      const t = line.trim()
+      if (!t.startsWith("{")) return
+      let msg: unknown
+      try {
+        msg = JSON.parse(t)
+      } catch {
+        return
+      }
+      mapper.handle(msg)
+    })
+
+    try {
+      return await new Promise((resolve, reject) => {
+        child.once("error", reject)
+        child.once("close", (code) => resolve({ code, stderr }))
+      })
+    } finally {
+      signal.removeEventListener("abort", onAbort)
+      lines.close()
+    }
   } finally {
-    signal.removeEventListener("abort", onAbort)
-    lines.close()
+    if (tempPromptFile) await rm(tempPromptFile, { force: true }).catch(() => {})
   }
 }
 

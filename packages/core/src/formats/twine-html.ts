@@ -120,13 +120,18 @@ export function parseTwineHtml(html: string, file: string): { stories: Story[]; 
   return { stories, diagnostics }
 }
 
+const DEFAULT_CREATOR_VERSION = "0.1.0"
+let cachedCreatorVersion: string | undefined
+
 function creatorVersion(): string {
+  if (cachedCreatorVersion !== undefined) return cachedCreatorVersion
   try {
-    const pkg = JSON.parse(readFileSync(new URL("../../../cli/package.json", import.meta.url), "utf8")) as { version?: unknown }
-    return typeof pkg.version === "string" ? pkg.version : "0.1.0"
+    const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version?: unknown }
+    cachedCreatorVersion = typeof pkg.version === "string" && pkg.version.length > 0 ? pkg.version : DEFAULT_CREATOR_VERSION
   } catch {
-    return "0.1.0"
+    cachedCreatorVersion = DEFAULT_CREATOR_VERSION
   }
+  return cachedCreatorVersion
 }
 
 /** Write one story as a Twine 2 archive fragment (a hidden tw-storydata element) that the Twine library import accepts. */

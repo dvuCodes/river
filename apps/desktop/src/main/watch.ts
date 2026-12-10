@@ -45,33 +45,73 @@ export interface ProjectWatch {
   stop(): Promise<void>
 }
 
+function normalizeRelDir(dir: string | undefined): string | undefined {
+  if (!dir) return undefined
+  const clean = dir.replace(/\\/g, "/").replace(/^\.\//, "").replace(/^\/+|\/+$/g, "")
+  if (!clean || clean === "." || clean.startsWith("..") || clean.includes("/../") || clean.endsWith("/..")) return undefined
+  if (/^[a-zA-Z]:/.test(clean)) return undefined
+  return clean
+}
+
+/**
+ * Map a project-relative file path to its typed FsChangeKind, or undefined if the path is ignored
+ * (temp dotfiles, escapes, .git internals, or unrelated files).
+ */
+export function classifyProjectPath(rawRel: string, rawStateRel: string, extraAssetsDir?: string): FsChangeKind | undefined {
+  const rel = rawRel.replace(/\\/g, "/").replace(/^\.\//, "")
+  if (!rel || rel === ".." || rel.startsWith("../") || rel.startsWith("/") || /^[a-zA-Z]:/.test(rel)) return undefined
+  if (rel === ".git" || rel.startsWith(".git/") || rel.includes("/.git/")) return undefined
+  const base = rel.slice(rel.lastIndexOf("/") + 1)
+  if (!base || base.startsWith(".")) return undefined
+
+  if (rel === "river.json") return "manifest"
+  if (rel === ".river/brief.md") return "brief"
+  if (rel === ".river/voice.md") return "voice"
+  if (rel.startsWith(".river/review/")) return "review"
+  if (rel.startsWith(".river/plans/")) return "plans"
+  if (rel.startsWith(".river/captures/")) return "captures"
+  if (rel.startsWith(".river/assets/")) return "assets"
+  if (rel.startsWith("assets/")) return "assets"
+  const customAssets = normalizeRelDir(extraAssetsDir)
+  if (customAssets && rel.startsWith(`${customAssets}/`)) return "assets"
+  // One file per card, mark or edge; temp files of atomic writes start with a dot.
+  if (/^\.river\/boards\/[a-z0-9_-]{1,64}\/(cards|marks|edges)\/[^./][^/]*\.json$/.test(rel)) return "board"
+  if (/^\.river\/jobs\/[^./][^/]*\.json$/.test(rel)) return "job"
+  const stateRel = rawStateRel.replace(/\\/g, "/").replace(/^\.\//, "")
+  if (rel === stateRel) return "state"
+  if (/\.(twee|tw)$/i.test(rel)) return "story"
+  return undefined
+}
+
 /**
  * Watch the parts of a project the app shows: the stories folder, river.json,
- * .river/review, .river/plans and .river/jobs, plus folders added with `add`. Changes are batched and handed to `emit`.
+ * .river/review, .river/plans, .river/jobs, .river/captures, .river/assets, assets,
+ * .river/brief.md and .river/voice.md, plus folders added with `add`. Changes are batched and handed to `emit`.
  * Nothing is created on disk; missing folders are simply not watched until they exist.
  */
 export function watchProject(project: Project, emit: (changes: FsChange[]) => void): ProjectWatch {
   const root = project.root
+  const customAssetsDir = normalizeRelDir(project.manifest.imageGen?.assetsDir)
   const targets = [
     join(root, project.manifest.stories),
     join(root, "river.json"),
     join(root, ".river", "review"),
     join(root, ".river", "plans"),
     join(root, ".river", "jobs"),
+    join(root, ".river", "captures"),
+    join(root, ".river", "assets"),
+    join(root, "assets"),
+    join(root, ".river", "brief.md"),
+    join(root, ".river", "voice.md"),
   ]
+  if (customAssetsDir && customAssetsDir !== "assets" && !customAssetsDir.startsWith("assets/")) {
+    targets.push(join(root, ...customAssetsDir.split("/")))
+  }
   const stateRel = project.manifest.state.split(/[\\/]/).join("/")
 
   const classify = (abs: string): FsChangeKind | undefined => {
     const rel = relative(root, abs).split(sep).join("/")
-    if (rel === "river.json") return "manifest"
-    if (rel.startsWith(".river/review/")) return "review"
-    if (rel.startsWith(".river/plans/")) return "plans"
-    // One file per card, mark or edge; temp files of atomic writes start with a dot.
-    if (/^\.river\/boards\/[a-z0-9_-]{1,64}\/(cards|marks|edges)\/[^./][^/]*\.json$/.test(rel)) return "board"
-    if (/^\.river\/jobs\/[^./][^/]*\.json$/.test(rel)) return "job"
-    if (rel === stateRel) return "state"
-    if (/\.(twee|tw)$/i.test(rel)) return "story"
-    return undefined
+    return classifyProjectPath(rel, stateRel, customAssetsDir)
   }
 
   let pending: FsChange[] = []
@@ -86,7 +126,11 @@ export function watchProject(project: Project, emit: (changes: FsChange[]) => vo
       emit(batch)
     }, 150)
   }
-  const watcher: FSWatcher = watch(targets, { ignoreInitial: true, awaitWriteFinish: { stabilityThreshold: 120, pollInterval: 40 } })
+  const watcher: FSWatcher = watch(targets, {
+    ignoreInitial: true,
+    ignored: /(^|[\\/])(\.git|node_modules)([\\/]|$)/,
+    awaitWriteFinish: { stabilityThreshold: 120, pollInterval: 40 },
+  })
   watcher.on("all", (_event, path) => {
     const kind = classify(path)
     if (!kind) return

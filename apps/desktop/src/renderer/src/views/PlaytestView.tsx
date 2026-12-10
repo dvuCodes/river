@@ -14,8 +14,9 @@ export function PlaytestView(props: {
   /** Nonce of the start request the current snapshot answers; kept in App so remounts do not restart. */
   startedNonce: number | null
   setStartedNonce(n: number): void
+  active?: boolean
 }) {
-  const { storyRel, story, snap, setSnap, startReq, storyStale, startedNonce, setStartedNonce } = props
+  const { storyRel, story, snap, setSnap, startReq, storyStale, startedNonce, setStartedNonce, active = true } = props
   const [error, setError] = useState<string | null>(null)
 
   const call = async (fn: () => Promise<PlaySnapshot>) => {
@@ -36,7 +37,7 @@ export function PlaytestView(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [startReq.nonce, story === null])
 
-  useSmokeReady("playtest", Boolean(snap))
+  useSmokeReady("playtest", active && Boolean(snap))
   const initial = useMemo(() => (story ? initialStateOf(story.schema) : {}), [story])
 
   if (!story) return <div className="empty-state">Loading story…</div>

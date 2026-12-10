@@ -1,6 +1,8 @@
 import { existsSync } from "node:fs"
+import { readFile } from "node:fs/promises"
 import path from "node:path"
 import {
+  applySvgEdits,
   ASSET_CATEGORIES,
   ASSET_OUTPUT_FORMATS,
   ASSET_VARIANTS,
@@ -46,8 +48,9 @@ import {
   type SceneLightingMode,
   type SceneReflectionMode,
   type SceneShadowMode,
+  type SvgLayerEdits,
 } from "@river/core"
-import type { AgentBackend, AgentEvent, AgentModel, AssetJobSettings, GeminiApiMode, WritingTakeView } from "@river/agent"
+import type { AgentBackend, AgentEvent, AgentModel, AssetJobSettings, AssetStudioSession, AssetStudioTurn, GeminiApiMode, WritingTakeView } from "@river/agent"
 
 interface Out {
   line(s?: string): void
@@ -159,6 +162,20 @@ export interface AssetArgs {
   "api-mode"?: string | undefined
   "no-brief"?: boolean | undefined
   overwrite?: boolean | undefined
+}
+
+export interface AssetStudioArgs extends AssetArgs {
+  cwd?: string | undefined
+  json?: boolean | undefined
+  session?: string | undefined
+  turn?: string | undefined
+  "from-turn"?: string | undefined
+  title?: string | undefined
+  "target-dir"?: string | undefined
+  edits?: string | undefined
+  "edits-file"?: string | undefined
+  svg?: string | undefined
+  "svg-file"?: string | undefined
 }
 const BACKENDS: readonly AgentBackend[] = ["claude-code", "api-key"]
 const DEFAULT_JOB_MODEL = "claude-sonnet-5-5"
@@ -885,4 +902,185 @@ export async function cmdAsset(sub: string | undefined, a: AssetArgs, out: Out, 
     return 0
   }
   return usage("use providers or generate")
+}
+
+function printStudioTurn(turn: AssetStudioTurn, sink: Out, prefix = "  "): void {
+  const out = { line: (s: string) => sink.line(terminalText(s)) }
+  const exported = turn.exportedPaths?.length ? `  saved: ${turn.exportedPaths.join(", ")}` : ""
+  const parent = turn.parentTurnId ? `  from ${turn.parentTurnId}` : ""
+  out.line(`${prefix}turn #${turn.index} ${turn.id}  ${turn.file}  ${turn.width}x${turn.height} ${turn.mimeType} (${turn.provider}/${turn.model})${parent}${exported}`)
+  out.line(`${prefix}  prompt: ${turn.prompt}`)
+}
+
+function printStudioSession(session: AssetStudioSession, sink: Out): void {
+  const out = { line: (s: string) => sink.line(terminalText(s)) }
+  out.line(`session ${session.id}  "${session.title}"  ${plural(session.turns.length, "turn")}  updated ${session.updatedAt}`)
+  for (const turn of session.turns) printStudioTurn(turn, sink)
+}
+
+/** `river asset-studio list|show|generate|edit-svg|save [--json]`. */
+export async function cmdAssetStudio(sub: string | undefined, a: AssetStudioArgs, out: Out, err: Out): Promise<number> {
+  const usage = (msg: string) => {
+    err.line(`river asset-studio: ${msg}`)
+    return 2
+  }
+  if (!sub || !["list", "show", "generate", "edit-svg", "save"].includes(sub)) {
+    return usage("use list, show, generate, edit-svg or save")
+  }
+  const emitJson = (value: unknown) => out.line(JSON.stringify(value, null, 2))
+  const agent = await import("@river/agent")
+
+  switch (sub) {
+    case "list": {
+      const root = (await loadProject(a.root)).root
+      const sessions = await agent.listAssetSessions(root)
+      if (a.json) {
+        emitJson({ sessions })
+        return 0
+      }
+      if (sessions.length === 0) {
+        out.line("no asset studio sessions")
+        return 0
+      }
+      for (const session of sessions) printStudioSession(session, out)
+      return 0
+    }
+    case "show": {
+      if (!a.session?.trim()) return usage("show needs --session <id>")
+      const root = (await loadProject(a.root)).root
+      const session = await agent.loadAssetSession(root, a.session.trim())
+      if (a.turn?.trim()) {
+        const turnId = a.turn.trim()
+        const turn = session.turns.find((t) => t.id === turnId)
+        if (!turn) throw new Error(`river: turn ${turnId} not found in session ${session.id}`)
+        const svgInfo =
+          turn.mimeType === "image/svg+xml"
+            ? await agent.readStudioTurnSvg(root, session.id, turn.id)
+            : undefined
+        if (a.json) {
+          emitJson({ session, turn, ...(svgInfo ? svgInfo : {}) })
+          return 0
+        }
+        out.line(terminalText(`session ${session.id}  "${session.title}"`))
+        printStudioTurn(turn, out, "")
+        if (svgInfo) {
+          out.line(
+            terminalText(
+              `svg: ${svgInfo.doc.width}x${svgInfo.doc.height} viewBox="${svgInfo.doc.viewBox}"  ${plural(svgInfo.doc.layers.length, "layer")}, ${plural(svgInfo.doc.texts.length, "text node")}`,
+            ),
+          )
+          for (const layer of svgInfo.doc.layers) {
+            out.line(terminalText(`  layer ${layer.id}${layer.label !== layer.id ? ` (${layer.label})` : ""}: ${layer.visible ? "visible" : "hidden"}, ${plural(layer.elementCount, "element")}`))
+          }
+          for (const node of svgInfo.doc.texts) {
+            out.line(terminalText(`  text[${node.index}]: "${node.text}"${node.fontFamily ? ` font=${node.fontFamily}` : ""}${node.fill ? ` fill=${node.fill}` : ""}`))
+          }
+        }
+        return 0
+      }
+      if (a.json) {
+        emitJson({ session })
+        return 0
+      }
+      printStudioSession(session, out)
+      return 0
+    }
+    case "generate": {
+      if (!a.prompt?.trim()) return usage('generate needs --prompt "..."')
+      const s = parseAssetOptions(a, agent)
+      if (typeof s === "string") return usage(s)
+      const root = (await loadProject(a.root)).root
+      const { session, turn } = await agent.generateStudioTurn({
+        workspaceRoot: root,
+        prompt: a.prompt,
+        ...(a.session?.trim() ? { sessionId: a.session.trim() } : {}),
+        ...(a["from-turn"]?.trim() ? { fromTurnId: a["from-turn"].trim() } : {}),
+        ...(a.title?.trim() ? { title: a.title.trim() } : {}),
+        ...(a.ref?.length ? { references: a.ref } : {}),
+        ...(a["no-brief"] ? { useBrief: false } : {}),
+        ...s,
+      })
+      const svgInfo =
+        turn.mimeType === "image/svg+xml"
+          ? await agent.readStudioTurnSvg(root, session.id, turn.id).catch(() => undefined)
+          : undefined
+      if (a.json) {
+        emitJson({ session, turn, ...(svgInfo ? { doc: svgInfo.doc } : {}) })
+        return 0
+      }
+      out.line(
+        terminalText(
+          `session ${session.id}  turn ${turn.id} (#${turn.index})  ${turn.file} (${turn.width}x${turn.height}, ${turn.mimeType}, ${turn.provider}/${turn.model})`,
+        ),
+      )
+      out.line(`next: river asset-studio save --root ${root} --session ${session.id} --turn ${turn.id}`)
+      return 0
+    }
+    case "edit-svg": {
+      if (!a.session?.trim()) return usage("edit-svg needs --session <id>")
+      if (!a.turn?.trim()) return usage("edit-svg needs --turn <id>")
+      if (a.edits !== undefined && a["edits-file"] !== undefined) return usage("pass --edits or --edits-file, not both")
+      if (a.svg !== undefined && a["svg-file"] !== undefined) return usage("pass --svg or --svg-file, not both")
+      if (a.edits === undefined && a["edits-file"] === undefined && a.svg === undefined && a["svg-file"] === undefined) {
+        return usage("edit-svg needs one of --edits <json>, --edits-file <path>, --svg <markup>, or --svg-file <path>")
+      }
+      const root = (await loadProject(a.root)).root
+      const sessionId = a.session.trim()
+      const turnId = a.turn.trim()
+      const baseCwd = a.cwd ?? process.cwd()
+      let nextSvg: string
+      if (a.svg !== undefined) {
+        nextSvg = a.svg
+      } else if (a["svg-file"] !== undefined) {
+        nextSvg = await readFile(path.resolve(baseCwd, a["svg-file"]), "utf8")
+      } else {
+        nextSvg = (await agent.readStudioTurnSvg(root, sessionId, turnId)).svg
+      }
+      if (a.edits !== undefined || a["edits-file"] !== undefined) {
+        const rawEdits =
+          a.edits !== undefined
+            ? a.edits
+            : await readFile(path.resolve(baseCwd, a["edits-file"]!), "utf8")
+        let parsed: unknown
+        try {
+          parsed = JSON.parse(rawEdits)
+        } catch (e) {
+          return usage(`invalid JSON in ${a.edits !== undefined ? "--edits" : "--edits-file"}: ${(e as Error).message}`)
+        }
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+          return usage("SVG edits must be a JSON object")
+        }
+        nextSvg = applySvgEdits(nextSvg, parsed as SvgLayerEdits)
+      }
+      const updated = await agent.updateStudioTurnSvg(root, sessionId, turnId, nextSvg)
+      if (a.json) {
+        emitJson(updated)
+        return 0
+      }
+      out.line(
+        terminalText(
+          `updated ${updated.session.id}/${updated.turn.id} (${updated.doc.width}x${updated.doc.height}, ${plural(updated.doc.layers.length, "layer")}, ${plural(updated.doc.texts.length, "text node")})`,
+        ),
+      )
+      return 0
+    }
+    case "save": {
+      if (!a.session?.trim()) return usage("save needs --session <id>")
+      if (!a.turn?.trim()) return usage("save needs --turn <id>")
+      const root = (await loadProject(a.root)).root
+      const res = await agent.saveStudioTurnToProject(root, a.session.trim(), a.turn.trim(), {
+        ...(a.out?.trim() ? { outFile: a.out.trim() } : {}),
+        ...(a["target-dir"]?.trim() ? { targetDir: a["target-dir"].trim() } : {}),
+        ...(a.overwrite ? { overwrite: true } : {}),
+      })
+      if (a.json) {
+        emitJson(res)
+        return 0
+      }
+      out.line(terminalText(`saved ${res.file} (${res.width}x${res.height}, ${res.mimeType})`))
+      return 0
+    }
+    default:
+      return usage("use list, show, generate, edit-svg or save")
+  }
 }

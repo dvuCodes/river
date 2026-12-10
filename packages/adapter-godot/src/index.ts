@@ -1,4 +1,5 @@
 import { execFile, type ExecFileException } from "node:child_process"
+import { statSync } from "node:fs"
 import { copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
@@ -6,11 +7,26 @@ import { fileURLToPath } from "node:url"
 import type { EngineAdapter, Project, ShotDef } from "@river/core"
 
 export { conceptScriptProblem, lintConceptScript, renderConcept, type RenderConceptRequest } from "./concept"
-export { KIT_API, KIT_FILE, kitFileAction, kitFileText } from "./kit"
+export {
+  KIT_API,
+  KIT_FILE,
+  KIT_LEGACY_SHAPE_API,
+  KIT_LEGACY_SHAPE_FUNCTIONS,
+  KIT_PRIMITIVE_API,
+  KIT_PRIMITIVE_FUNCTIONS,
+  kitFileAction,
+  kitFileText,
+} from "./kit"
 export { linesToRead, type LineToRead } from "./reading"
 
 /** Absolute path to the bundled Godot 4 runtime addon (`addons/river/`). */
 export const GODOT_RUNTIME_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "runtime", "addons", "river")
+
+/** Absolute path to the bundled single-frame shot runner (`runtime/tools/capture.gd`). */
+export const GODOT_CAPTURE_SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "runtime", "tools", "capture.gd")
+
+/** Absolute path to the bundled multi-frame shot runner (`runtime/tools/capture_frames.gd`). */
+export const GODOT_CAPTURE_FRAMES_SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "runtime", "tools", "capture_frames.gd")
 
 /** Absolute path to the bundled single-process batch shot runner (`runtime/tools/batch_capture.gd`). */
 export const GODOT_BATCH_SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "runtime", "tools", "batch_capture.gd")
@@ -82,6 +98,25 @@ export function captureTimeoutMs(shot: ShotDef): number {
 /** Godot takes "/" in OS paths on every platform. */
 const godotPath = (p: string) => p.replace(/\\/g, "/")
 
+function isExistingFile(filePath: string): boolean {
+  try {
+    return statSync(filePath).isFile()
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Use `configuredScript` when it exists inside `projectDir` (resolving `res://...` relative to `projectDir`);
+ * otherwise fall back to River's bundled capture script.
+ */
+export function resolveCaptureScript(projectDir: string, configuredScript: string, bundledScript: string): string {
+  const candidate = configuredScript.startsWith("res://")
+    ? path.resolve(projectDir, configuredScript.slice("res://".length))
+    : path.resolve(projectDir, configuredScript)
+  return isExistingFile(candidate) ? configuredScript : godotPath(bundledScript)
+}
+
 /** Validate that a shot has a valid frame count and a setup script whenever count > 1. */
 function validateShot(shot: ShotDef, framesScript?: string): void {
   if (!Number.isInteger(shot.count) || shot.count < 1) {
@@ -93,21 +128,32 @@ function validateShot(shot: ShotDef, framesScript?: string): void {
   }
 }
 
-/** The Godot command line for one shot. Pure: reads only the project, the shot and the environment. */
-export function buildCaptureCommand(project: Project, shot: ShotDef, outDir: string): { bin: string; args: string[] } {
+/** The Godot command line for one shot. Pure by default; pass `fallbackToBundled: true` to fall back to River's bundled scripts when missing in the project. */
+export function buildCaptureCommand(
+  project: Project,
+  shot: ShotDef,
+  outDir: string,
+  opts?: { fallbackToBundled?: boolean },
+): { bin: string; args: string[] } {
   const s = godotSettings(project)
   const projectDir = path.resolve(project.root, s.project)
   const out = godotPath(path.resolve(outDir))
-  validateShot(shot, s.framesScript)
+  const screenshotScript = opts?.fallbackToBundled
+    ? resolveCaptureScript(projectDir, s.screenshotScript, GODOT_CAPTURE_SCRIPT)
+    : s.screenshotScript
+  const framesScript = opts?.fallbackToBundled
+    ? resolveCaptureScript(projectDir, s.framesScript, GODOT_CAPTURE_FRAMES_SCRIPT)
+    : s.framesScript
+  validateShot(shot, framesScript)
   if (shot.count === 1) {
-    const args = ["--path", projectDir, "--disable-vsync", "-s", s.screenshotScript, "--", `--scene=${shot.scene}`, `--out=${out}/frame_00.png`]
+    const args = ["--path", projectDir, "--disable-vsync", "-s", screenshotScript, "--", `--scene=${shot.scene}`, `--out=${out}/frame_00.png`]
     if (shot.setup) args.push(`--setup=${shot.setup}`)
     return { bin: s.bin, args }
   }
   return {
     bin: s.bin,
     args: [
-      "--path", projectDir, "--disable-vsync", "-s", s.framesScript, "--",
+      "--path", projectDir, "--disable-vsync", "-s", framesScript, "--",
       `--scene=${shot.scene}`, `--setup=${shot.setup}`, `--out=${out}/frame`,
       `--count=${shot.count}`, `--ticks=${shot.ticks ?? 3}`,
     ],
@@ -156,6 +202,66 @@ function run(bin: string, args: string[], timeout: number): Promise<{ ok: boolea
 
 const tail = (text: string, lines = 40) => text.trim().split(/\r?\n/).slice(-lines).join("\n")
 
+const ANSI_ESCAPE = /\x1b\[[0-9;]*m/g
+const GODOT_WARNING_LINE = /^(?:USER\s+)?(?:WARNING|ERROR|SCRIPT ERROR):\s*(.+)$/
+const GODOT_AT_LINE = /^\s+at:\s*(.+)$/
+const GODOT_GD_FRAME = /^\s+\[0\]\s*(.+)$/
+
+/** Extract deduplicated warning and error lines (with source location when present) from Godot stderr output. */
+export function extractGodotWarnings(stderr: string): string[] {
+  if (!stderr) return []
+  const lines = stderr.replace(ANSI_ESCAPE, "").split(/\r?\n/)
+  const warnings: string[] = []
+  const seen = new Set<string>()
+  let i = 0
+  while (i < lines.length) {
+    const trimmed = lines[i]!.trim()
+    if (!GODOT_WARNING_LINE.test(trimmed)) {
+      i++
+      continue
+    }
+    let atLoc = ""
+    let gdLoc = ""
+    let j = i + 1
+    while (j < lines.length) {
+      const next = lines[j]!
+      if (!/^\s+/.test(next) || next.trim() === "") break
+      const atMatch = GODOT_AT_LINE.exec(next)
+      if (atMatch && !atLoc) atLoc = atMatch[1]!.trim()
+      const gdMatch = GODOT_GD_FRAME.exec(next)
+      if (gdMatch && !gdLoc) gdLoc = gdMatch[1]!.trim()
+      j++
+    }
+    const loc = gdLoc || atLoc
+    const formatted = loc ? `${trimmed} (at: ${loc})` : trimmed
+    if (!seen.has(formatted)) {
+      seen.add(formatted)
+      warnings.push(formatted)
+    }
+    i = j
+  }
+  return warnings
+}
+
+export interface GodotCaptureWarningEvent {
+  /** Shot ids included in the Godot run (one for capture(), all for captureBatch()). */
+  shotIds: string[]
+  /** Deduplicated warning/error lines extracted from Godot stderr. */
+  warnings: string[]
+  /** Raw stderr output emitted by Godot. */
+  stderr: string
+}
+
+export interface GodotAdapterOptions {
+  /** Called whenever a successful capture() or captureBatch() emits stderr warnings. */
+  onWarnings?: (event: GodotCaptureWarningEvent) => void
+}
+
+export interface GodotEngineAdapter extends EngineAdapter {
+  /** Warnings extracted from the most recent capture() or captureBatch() run (empty when none). */
+  readonly lastWarnings: readonly string[]
+}
+
 /** PNGs named frame_NN.png in outDir, in frame order. */
 async function framesIn(outDir: string): Promise<string[]> {
   const names = (await readdir(outDir)).filter((n) => FRAME_FILE.test(n))
@@ -163,15 +269,22 @@ async function framesIn(outDir: string): Promise<string[]> {
   return names.sort((a, b) => num(a) - num(b)).map((n) => path.join(outDir, n))
 }
 
-export function createGodotAdapter(): EngineAdapter {
+export function createGodotAdapter(options: GodotAdapterOptions = {}): GodotEngineAdapter {
+  let lastWarnings: readonly string[] = []
   return {
     id: "godot",
+    get lastWarnings() {
+      return lastWarnings
+    },
     async capture(project, shot, outDir) {
-      const { bin, args } = buildCaptureCommand(project, shot, outDir)
+      lastWarnings = []
+      const { bin, args } = buildCaptureCommand(project, shot, outDir, { fallbackToBundled: true })
       await mkdir(outDir, { recursive: true })
       // Godot cannot render under --headless, so this opens a window for a moment.
       const timeout = captureTimeoutMs(shot)
       const result = await run(bin, args, timeout)
+      const warnings = extractGodotWarnings(result.stderr)
+      lastWarnings = warnings
       const files = await framesIn(outDir)
       const report = () =>
         [`command: ${bin} ${args.join(" ")}`, result.error ? `error: ${result.error.message}${result.error.killed ? ` (stopped after ${timeout / 1000} s; set "timeoutS" on the shot for more)` : ""}` : "", `stderr:\n${tail(result.stderr)}`, `stdout:\n${tail(result.stdout)}`]
@@ -179,9 +292,11 @@ export function createGodotAdapter(): EngineAdapter {
           .join("\n")
       if (!result.ok) throw new Error(`river: Godot capture of shot ${shot.id} failed\n${report()}`)
       if (files.length === 0) throw new Error(`river: Godot capture of shot ${shot.id} wrote no frame_NN.png into ${outDir}\n${report()}`)
+      if (warnings.length > 0) options.onWarnings?.({ shotIds: [shot.id], warnings, stderr: result.stderr })
       return files
     },
     async captureBatch(project, items) {
+      lastWarnings = []
       if (items.length === 0) return {}
       const list = batchManifest(items)
       for (const { outDir } of items) await mkdir(outDir, { recursive: true })
@@ -193,6 +308,8 @@ export function createGodotAdapter(): EngineAdapter {
         // One Godot window for every shot.
         const timeout = batchTimeoutMs(items.map((i) => i.shot))
         const result = await run(bin, args, timeout)
+        const warnings = extractGodotWarnings(result.stderr)
+        lastWarnings = warnings
         const report = () =>
           [`command: ${bin} ${args.join(" ")}`, result.error ? `error: ${result.error.message}${result.error.killed ? ` (stopped after ${timeout / 1000} s; set "timeoutS" on the shots for more)` : ""}` : "", `stderr:\n${tail(result.stderr)}`, `stdout:\n${tail(result.stdout)}`]
             .filter(Boolean)
@@ -207,6 +324,7 @@ export function createGodotAdapter(): EngineAdapter {
           out[shot.id] = files
         }
         if (empty.length > 0) throw new Error(`river: Godot batch capture wrote no frame_NN.png for shot${empty.length === 1 ? "" : "s"} ${empty.join(", ")}\n${report()}`)
+        if (warnings.length > 0) options.onWarnings?.({ shotIds: items.map((i) => i.shot.id), warnings, stderr: result.stderr })
         return out
       } finally {
         await rm(dir, { recursive: true, force: true })

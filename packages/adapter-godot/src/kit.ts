@@ -7,12 +7,14 @@ import { createHash } from "node:crypto"
  * every line of the script.
  */
 
-export const KIT_GD = `class_name Kit
+const KIT_HEADER_GD = `class_name Kit
 extends RefCounted
 
 const _SAMPLES := [Vector2(0.25, 0.25), Vector2(0.75, 0.25), Vector2(0.25, 0.75), Vector2(0.75, 0.75)]
 const _BAYER := [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
-const _CANOPY := [Vector3(0.0, -7.0, 2.6), Vector3(-1.9, -6.0, 1.9), Vector3(1.9, -6.2, 2.0), Vector3(0.7, -8.4, 1.8), Vector3(-1.0, -8.1, 1.7)]
+`
+
+const KIT_PRIMITIVES_GD = `# --- Generic 2D drawing primitives ---
 
 ## Random numbers from a seed: the same seed draws the same picture.
 static func rng(seed: int) -> RandomNumberGenerator:
@@ -194,8 +196,13 @@ static func quantize(img: Image, palette: Array, dither := 0.0) -> void:
 					best_d = d
 					best = k
 			img.set_pixel(x, y, Color(best, p.a))
+`
 
-## Person standing with feet at feet, height pixels tall, in one flat color.
+const KIT_LEGACY_SHAPES_GD = `# --- Legacy park-walk convenience shapes (kept for backward compatibility) ---
+
+const _CANOPY := [Vector3(0.0, -7.0, 2.6), Vector3(-1.9, -6.0, 1.9), Vector3(1.9, -6.2, 2.0), Vector3(0.7, -8.4, 1.8), Vector3(-1.0, -8.1, 1.7)]
+
+## Legacy convenience shape: person standing with feet at feet, height pixels tall, in one flat color.
 static func person(img: Image, feet: Vector2, height: float, c: Color) -> void:
 	var u := height / 8.0
 	circle(img, feet + Vector2(0.0, -7.3) * u, 0.68 * u, c)
@@ -205,7 +212,7 @@ static func person(img: Image, feet: Vector2, height: float, c: Color) -> void:
 		line(img, feet + Vector2(0.4 * s, -3.6) * u, feet + Vector2(0.5 * s, -0.3) * u, 0.75 * u, c)
 		line(img, feet + Vector2(0.9 * s, -6.0) * u, feet + Vector2(1.35 * s, -3.6) * u, 0.45 * u, c)
 
-## Dog in side view standing with feet at feet, height pixels to the top of its head. facing 1 looks right, -1 left.
+## Legacy convenience shape: dog in side view standing with feet at feet, height pixels to the top of its head. facing 1 looks right, -1 left.
 static func dog(img: Image, feet: Vector2, height: float, c: Color, facing := 1.0) -> void:
 	var u := height / 10.0
 	var f := Vector2(facing, 1.0) * u
@@ -218,14 +225,15 @@ static func dog(img: Image, feet: Vector2, height: float, c: Color, facing := 1.
 	ellipse(img, feet + Vector2(5.9, -7.8) * f, Vector2(1.4, 0.85) * u, c)
 	line(img, feet + Vector2(3.9, -9.2) * f, feet + Vector2(3.2, -9.9) * f, 1.1 * u, c)
 
-## Round-topped tree with its trunk base at base, height pixels tall, in one flat color.
+## Legacy convenience shape: round-topped tree with its trunk base at base, height pixels tall, in one flat color.
 static func tree(img: Image, base: Vector2, height: float, c: Color) -> void:
 	var u := height / 10.0
 	line(img, base, base + Vector2(0.0, -6.0) * u, 1.0 * u, c)
 	for k in _CANOPY:
 		circle(img, base + Vector2(k.x, k.y) * u, k.z * u, c)
+`
 
-static func _span(center: float, radius: float, limit: int) -> Array:
+const KIT_HELPERS_GD = `static func _span(center: float, radius: float, limit: int) -> Array:
 	return range(maxi(floori(center - radius) - 1, 0), mini(ceili(center + radius) + 1, limit))
 
 static func _solid_beside(img: Image, x: int, y: int) -> bool:
@@ -253,6 +261,8 @@ static func _hash(x: int, y: int, seed: int) -> float:
 	return float(h ^ (h >> 16)) / 2147483647.0
 `
 
+export const KIT_GD = [KIT_HEADER_GD, KIT_PRIMITIVES_GD, KIT_LEGACY_SHAPES_GD, KIT_HELPERS_GD].join("\n")
+
 /**
  * Godot's editor writes this cache when it scans a project; the sandbox is never scanned, so
  * River writes it to make the name Kit resolve in the agent's script.
@@ -270,22 +280,43 @@ export const KIT_CLASS_CACHE = `list=[{
 
 const PUBLIC_FUNC = /^static func ([a-z]\w*)\((.*)\)(?: -> (\w+))?:$/
 
-/** The names of the Kit's public functions, read from KIT_GD: the only Kit.<name>( a concept script may write. */
-export const KIT_FUNCTIONS: readonly string[] = KIT_GD.split("\n").flatMap((line) => {
-  const name = PUBLIC_FUNC.exec(line)?.[1]
-  return name ? [name] : []
-})
-
-/** The Kit's public functions as "Kit.name(args) -> type  # doc" lines, read from KIT_GD for the concept prompt. */
-export const KIT_API: string = KIT_GD.split("\n")
-  .flatMap((line, i, lines) => {
-    const m = PUBLIC_FUNC.exec(line)
-    if (!m) return []
-    const ret = m[3] && m[3] !== "void" ? ` -> ${m[3]}` : ""
-    const doc = lines[i - 1]?.startsWith("## ") ? `  # ${lines[i - 1]!.slice(3)}` : ""
-    return [`Kit.${m[1]}(${m[2]})${ret}${doc}`]
+function extractFunctions(gd: string): readonly string[] {
+  return gd.split("\n").flatMap((line) => {
+    const name = PUBLIC_FUNC.exec(line)?.[1]
+    return name ? [name] : []
   })
-  .join("\n")
+}
+
+function extractApi(gd: string): string {
+  return gd
+    .split("\n")
+    .flatMap((line, i, lines) => {
+      const m = PUBLIC_FUNC.exec(line)
+      if (!m) return []
+      const ret = m[3] && m[3] !== "void" ? ` -> ${m[3]}` : ""
+      const doc = lines[i - 1]?.startsWith("## ") ? `  # ${lines[i - 1]!.slice(3)}` : ""
+      return [`Kit.${m[1]}(${m[2]})${ret}${doc}`]
+    })
+    .join("\n")
+}
+
+/** Generic 2D drawing primitive function names in Kit. */
+export const KIT_PRIMITIVE_FUNCTIONS: readonly string[] = extractFunctions(KIT_PRIMITIVES_GD)
+
+/** Legacy park-walk convenience silhouette names retained in Kit for backward compatibility. */
+export const KIT_LEGACY_SHAPE_FUNCTIONS: readonly string[] = extractFunctions(KIT_LEGACY_SHAPES_GD)
+
+/** The names of all public Kit functions (generic primitives + legacy convenience shapes). */
+export const KIT_FUNCTIONS: readonly string[] = [...KIT_PRIMITIVE_FUNCTIONS, ...KIT_LEGACY_SHAPE_FUNCTIONS]
+
+/** Generic 2D drawing primitives as "Kit.name(args) -> type  # doc" lines. */
+export const KIT_PRIMITIVE_API: string = extractApi(KIT_PRIMITIVES_GD)
+
+/** Legacy park-walk convenience shapes as "Kit.name(args) -> type  # doc" lines. */
+export const KIT_LEGACY_SHAPE_API: string = extractApi(KIT_LEGACY_SHAPES_GD)
+
+/** All public Kit functions (generic primitives + legacy convenience shapes) as "Kit.name(args) -> type  # doc" lines. */
+export const KIT_API: string = [KIT_PRIMITIVE_API, KIT_LEGACY_SHAPE_API].join("\n")
 
 /** concepts/kit.gd: where an accepted concept's Kit lives in the game, so its scripts parse there too. */
 export const KIT_FILE = "concepts/kit.gd"

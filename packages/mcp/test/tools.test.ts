@@ -13,13 +13,14 @@ const STORY = "stories/park_walk.twee"
 export const EXPECTED_TOOLS = [
   "project_info", "story_list", "story_read", "story_lint", "story_paths", "playtest_run",
   "frames_list", "review_list", "plan_list", "plan_read", "board_read", "marks_open", "brief_read",
-  "card_read", "mark_read", "card_view",
+  "card_read", "mark_read", "card_view", "asset_studio_list",
   "story_write_passage", "story_add_passage", "review_reply", "plan_save",
-  "implement_edit", "plan_mark_implemented", "frames_capture",
+  "implement_edit", "plan_mark_implemented", "frames_capture", "game_export",
   "mark_claim", "mark_reply", "board_add_note", "board_add_card", "board_connect", "board_place_row",
   "board_update_note", "board_remove_card", "concept_request",
   "story_outline", "story_read_passage", "story_search", "story_pacing", "story_sample_transcripts", "story_simulate", "voice_read",
   "story_rename_passage", "story_delete_passage", "story_batch_edit", "voice_note", "writing_request", "asset_request",
+  "asset_studio_generate", "asset_studio_edit_svg", "asset_studio_save",
 ]
 
 let dir: string
@@ -38,12 +39,12 @@ beforeEach(async () => {
 })
 
 describe("tool list", () => {
-  it("has the 45 contract names, with the write tools marked mutating", () => {
+  it("has the 50 contract names, with the write tools marked mutating", () => {
     expect([...tools.map((t) => t.name)].sort()).toEqual([...EXPECTED_TOOLS].sort())
-    expect(tools).toHaveLength(45)
+    expect(tools).toHaveLength(50)
     expect([...RIVER_TOOL_NAMES].sort()).toEqual([...EXPECTED_TOOLS, "concept_write", "writing_write"].sort())
     expect(tools.filter((t) => t.mutating).map((t) => t.name).sort()).toEqual(
-      ["story_write_passage", "story_add_passage", "review_reply", "plan_save", "implement_edit", "plan_mark_implemented", "frames_capture", "mark_claim", "mark_reply", "board_add_note", "board_add_card", "board_connect", "board_place_row", "board_update_note", "board_remove_card", "concept_request", "story_rename_passage", "story_delete_passage", "story_batch_edit", "voice_note", "writing_request", "asset_request"].sort(),
+      ["story_write_passage", "story_add_passage", "review_reply", "plan_save", "implement_edit", "plan_mark_implemented", "frames_capture", "game_export", "mark_claim", "mark_reply", "board_add_note", "board_add_card", "board_connect", "board_place_row", "board_update_note", "board_remove_card", "concept_request", "story_rename_passage", "story_delete_passage", "story_batch_edit", "voice_note", "writing_request", "asset_request", "asset_studio_generate", "asset_studio_edit_svg", "asset_studio_save"].sort(),
     )
   })
 
@@ -126,6 +127,52 @@ describe("read tools", () => {
     expect(bad.text).toContain('no passage "Missing" in story "ch2"')
     const filesData = (bad.data as { files: { diagnostics: { code: string }[] }[] }).files
     expect(filesData[0]!.diagnostics.some((d) => d.code === "broken-cross-link")).toBe(true)
+  })
+
+  it("story_lint notes configured manifest.checkData without executing it", async () => {
+    const sentinel = join(dir, "checkdata-ran.txt")
+    const manifestPath = join(dir, "river.json")
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>
+    manifest.checkData = `node -e "require('fs').writeFileSync(${JSON.stringify(sentinel)}, 'ran')"`
+    writeFileSync(manifestPath, JSON.stringify(manifest))
+    const p = await loadProject(dir)
+    const lintTool = createRiverTools(p).find((t) => t.name === "story_lint")!
+
+    const r = await lintTool.handler({ file: STORY, narrative: false })
+    expect(existsSync(sentinel)).toBe(false)
+    expect(r.text).toContain("river check-data")
+    expect(r.text).toContain("Agents do not execute checkData commands")
+    expect((r.data as { checkData?: { configured: boolean; command: string } }).checkData).toMatchObject({
+      configured: true,
+      command: manifest.checkData,
+    })
+  })
+
+  it("game_export blocks stories with lint errors and exports valid stories to manifest.export", async () => {
+    const blocked = await call("game_export", { file: STORY })
+    const blockedData = blocked.data as { exported: string[]; errors: { file: string; message: string }[] }
+    expect(blockedData.exported).toEqual([])
+    expect(blockedData.errors).toHaveLength(1)
+    expect(blockedData.errors[0]!.file).toBe(STORY)
+    expect(blockedData.errors[0]!.message).toContain("Splash")
+    expect(blocked.text).toContain("Blocked by lint errors")
+    expect(existsSync(join(dir, project.manifest.export, "park_walk.json"))).toBe(false)
+
+    // Fix the planted missing Splash passage, then export.
+    await call("story_add_passage", { file: STORY, name: "Splash", rawText: "@id splash\n@end\n--\nWet dog.", tags: ["ending"] })
+    const ok = await call("game_export")
+    const okData = ok.data as { exported: string[]; errors: unknown[] }
+    expect(okData.errors).toEqual([])
+    expect(okData.exported).toEqual([`${project.manifest.export}/park_walk.json`])
+    expect(ok.text).toContain(`Exported 1 story:\n  ${project.manifest.export}/park_walk.json`)
+    const exportedJson = JSON.parse(readFileSync(join(dir, project.manifest.export, "park_walk.json"), "utf8")) as {
+      schema: number
+      id: string
+      passages: Record<string, unknown>
+    }
+    expect(exportedJson.schema).toBe(1)
+    expect(exportedJson.id).toBe("park_walk")
+    expect(exportedJson.passages).toHaveProperty("splash")
   })
 
   it("story_paths formats routes like the CLI", async () => {

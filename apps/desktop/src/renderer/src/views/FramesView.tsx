@@ -1,6 +1,7 @@
 import { type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, useEffect, useRef, useState } from "react"
 import type { ChangePlan, ReviewStatus, ReviewThread } from "@river/core"
 import type { CaptureDTO, FramesDTO, ShotDTO } from "../../../shared/api"
+import { diffTextLines } from "../components/textDiff"
 import { cx, errorText, shortTime, useSmokeReady } from "../util"
 import { clampFrame, computeImageDiff, DEFAULT_FPS, FLIPBOOK_FPS, formatDiffReadout, type ImageDiff, type RawImage, stepFrame } from "./frameDiff"
 
@@ -528,11 +529,25 @@ function PlanCard(props: { plan: ChangePlan; onAgent(i: AgentIntent): void; onCh
       </header>
       <p className="plan-why">{p.rationale}</p>
       <ul className="plan-steps">
-        {p.steps.map((s, i) => (
-          <li key={i}>
-            <span className="mono">{s.file}</span> — {s.change}
-          </li>
-        ))}
+        {p.steps.map((s, i) => {
+          const diffLines = s.oldText !== undefined || s.newText !== undefined ? diffTextLines(s.oldText, s.newText) : []
+          return (
+            <li key={i} className="plan-step">
+              <div className="plan-step-head">
+                <span className="mono">{s.file}</span> — {s.change}
+              </div>
+              {diffLines.length > 0 && (
+                <pre className="diff plan-step-diff mono" aria-label={`Proposed diff for ${s.file}`}>
+                  {diffLines.map((line, j) => (
+                    <span key={j} className={cx(line.kind === "add" && "d-add", line.kind === "del" && "d-del")}>
+                      {line.text + "\n"}
+                    </span>
+                  ))}
+                </pre>
+              )}
+            </li>
+          )
+        })}
       </ul>
       {p.recapture.length > 0 && <p className="plan-meta">Recapture: {p.recapture.join(", ")}</p>}
       <footer className="plan-actions">
@@ -557,8 +572,8 @@ function PlanCard(props: { plan: ChangePlan; onAgent(i: AgentIntent): void; onCh
   )
 }
 
-export function FramesView(props: { tick: number; board: string; onAgent(i: AgentIntent): void; onOpenBoard(): void }) {
-  const { tick, board, onAgent } = props
+export function FramesView(props: { tick: number; board: string; onAgent(i: AgentIntent): void; onOpenBoard(): void; active?: boolean }) {
+  const { tick, board, onAgent, active = true } = props
   const [data, setData] = useState<FramesDTO | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [shotId, setShotId] = useState<string | undefined>()
@@ -592,7 +607,7 @@ export function FramesView(props: { tick: number; board: string; onAgent(i: Agen
       live = false
     }
   }, [tick, localTick])
-  useSmokeReady("frames", data !== null || error !== null)
+  useSmokeReady("frames", active && (data !== null || error !== null))
 
   const refresh = () => setLocalTick((t) => t + 1)
   const shot: ShotDTO | undefined = data?.shots.find((s) => s.id === shotId)
@@ -617,10 +632,13 @@ export function FramesView(props: { tick: number; board: string; onAgent(i: Agen
     if (frameCount <= 1) setPlaying(false)
   }, [frameCount])
   useEffect(() => {
-    if (!playing || frameCount <= 1) return
+    if (!active) setPlaying(false)
+  }, [active])
+  useEffect(() => {
+    if (!playing || !active || frameCount <= 1) return
     const id = window.setInterval(() => setFrame((f) => stepFrame(f, frameCount, 1)), 1000 / fps)
     return () => window.clearInterval(id)
-  }, [playing, fps, frameCount])
+  }, [playing, active, fps, frameCount])
   // Decode every frame ahead of a loop, so the first pass does not stutter on image loads.
   const preload = frameCount > 1 ? [...(capA?.urls ?? []), ...(compare ? (capB?.urls ?? []) : [])].join("\n") : ""
   useEffect(() => {
@@ -628,7 +646,7 @@ export function FramesView(props: { tick: number; board: string; onAgent(i: Agen
   }, [preload])
   // Space plays or pauses, the arrows step a frame (and pause), unless a field has the keyboard.
   useEffect(() => {
-    if (frameCount <= 1) return
+    if (!active || frameCount <= 1) return
     const free = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return false
       const t = e.target instanceof HTMLElement ? e.target : null
@@ -656,7 +674,7 @@ export function FramesView(props: { tick: number; board: string; onAgent(i: Agen
       window.removeEventListener("keydown", onKey)
       window.removeEventListener("keyup", onKeyUp)
     }
-  }, [frameCount])
+  }, [active, frameCount])
   const flipbook = frameCount > 1 && (
     <FlipbookBar
       frame={frame}

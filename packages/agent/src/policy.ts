@@ -117,6 +117,8 @@ export function summarizeToolCall(tool: string, input: Record<string, unknown>):
       return `Add to the voice bible (.river/voice.md): ${(str(input, "text", "note") ?? "?").replace(/\s+/g, " ").slice(0, 80)}`
     case "writing_write":
       return `Write take ${(str(input, "variant") ?? "?").toUpperCase()}${str(input, "caption") ? `: ${str(input, "caption")}` : ""}`
+    case "game_export":
+      return file ? `Export story ${file}` : "Export all stories"
     default:
       return `${tool}${file ? ` ${file}` : ""}`
   }

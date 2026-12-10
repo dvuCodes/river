@@ -453,13 +453,14 @@ export function StoryMapView(props: {
   board: string
   /** river.json has a checkData command: show the Check data button. */
   hasCheckData?: boolean
+  active?: boolean
 }) {
-  const { stories, storyRel, onStory, story, storyError, selectedId, onSelect, onStoryChanged, onPlayFrom, board, hasCheckData } = props
+  const { stories, storyRel, onStory, story, storyError, selectedId, onSelect, onStoryChanged, onPlayFrom, board, hasCheckData, active = true } = props
   const [focus, setFocus] = useState<{ id: string; nonce: number }>()
   const [mapReady, setMapReady] = useState(false)
   const saveTimer = useRef<number | undefined>(undefined)
   const pendingMoves = useRef<{ rel: string; positions: Record<string, [number, number]> } | null>(null)
-  useSmokeReady("story-map", mapReady && Boolean(story))
+  useSmokeReady("story-map", active && mapReady && Boolean(story))
 
   const selected = story?.passages.find((p) => p.id === selectedId)
   const goto = (id: string) => {

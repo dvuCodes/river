@@ -184,8 +184,10 @@ export function AssetsView(props: {
   imageStatus: ImageGenStatus | null
   onOpenSettings(): void
   onOpenBoard(): void
+  tick?: number
+  active?: boolean
 }) {
-  const { board, imageStatus, onOpenSettings, onOpenBoard } = props
+  const { board, imageStatus, onOpenSettings, onOpenBoard, tick = 0, active = true } = props
   const [sessions, setSessions] = useState<AssetStudioSessionDTO[]>([])
   const [projectFiles, setProjectFiles] = useState<ProjectAssetFileDTO[]>([])
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
@@ -201,6 +203,27 @@ export function AssetsView(props: {
   const [aspectRatio, setAspectRatio] = useState<ImageAspectRatio>(imageStatus?.defaults.aspectRatio ?? "1:1")
   const [size, setSize] = useState<ImageSizePreset>(imageStatus?.defaults.size ?? "1K")
   const [background, setBackground] = useState<ImageBackground>(imageStatus?.defaults.background ?? "transparent")
+  const userTouchedDefaultsRef = useRef({ aspectRatio: false, size: false, background: false })
+  const pickAspectRatio = useCallback((next: ImageAspectRatio) => {
+    userTouchedDefaultsRef.current.aspectRatio = true
+    setAspectRatio(next)
+  }, [])
+  const pickSize = useCallback((next: ImageSizePreset) => {
+    userTouchedDefaultsRef.current.size = true
+    setSize(next)
+  }, [])
+  const pickBackground = useCallback((next: ImageBackground) => {
+    userTouchedDefaultsRef.current.background = true
+    setBackground(next)
+  }, [])
+  useEffect(() => {
+    const d = imageStatus?.defaults
+    if (!d) return
+    if (!userTouchedDefaultsRef.current.aspectRatio) setAspectRatio(d.aspectRatio)
+    if (!userTouchedDefaultsRef.current.size) setSize(d.size)
+    if (!userTouchedDefaultsRef.current.background) setBackground(d.background)
+  }, [imageStatus?.defaults.aspectRatio, imageStatus?.defaults.size, imageStatus?.defaults.background])
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const [references, setReferences] = useState<string[]>([])
   const [useBrief, setUseBrief] = useState(true)
 
@@ -261,6 +284,7 @@ export function AssetsView(props: {
   const [err, setErr] = useState<string | null>(null)
   const [note, setNote] = useState<string | null>(null)
 
+  const initializedListRef = useRef(false)
   const refreshData = useCallback(async () => {
     try {
       const [list, files] = await Promise.all([
@@ -269,9 +293,12 @@ export function AssetsView(props: {
       ])
       setSessions(list)
       setProjectFiles(files)
+      const isInitial = !initializedListRef.current
+      initializedListRef.current = true
       setActiveSessionId((cur) => {
         if (cur && list.some((s) => s.id === cur)) return cur
-        return cur === null ? (list[0]?.id ?? null) : (list[0]?.id ?? null)
+        if (cur === null && !isInitial) return null
+        return list[0]?.id ?? null
       })
     } catch (e) {
       setErr(errorText(e))
@@ -282,9 +309,9 @@ export function AssetsView(props: {
 
   useEffect(() => {
     void refreshData()
-  }, [refreshData])
+  }, [refreshData, tick])
 
-  useSmokeReady("assets", !loadingList)
+  useSmokeReady("assets", active && !loadingList)
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeSessionId) ?? null,
@@ -296,17 +323,27 @@ export function AssetsView(props: {
     return activeSession.turns.find((t) => t.id === activeTurnId) ?? activeSession.turns[activeSession.turns.length - 1] ?? null
   }, [activeSession, activeTurnId])
 
+  const prevTurnSvgRef = useRef<{ id: string | null; svg: string | null }>({ id: null, svg: null })
   useEffect(() => {
     if (!activeTurn) {
+      prevTurnSvgRef.current = { id: null, svg: null }
       setSvgDraft(null)
       setExportPath("")
       return
     }
-    setSvgDraft(activeTurn.svg ?? null)
+    const nextSvg = activeTurn.svg ?? null
+    const prev = prevTurnSvgRef.current
+    const turnChanged = prev.id !== activeTurn.id
+    prevTurnSvgRef.current = { id: activeTurn.id, svg: nextSvg }
+    setSvgDraft((cur) => {
+      if (turnChanged) return nextSvg
+      // Follow outside SVG changes unless the user has unsaved edits in the live editor.
+      return cur === prev.svg ? nextSvg : cur
+    })
     const dir = imageStatus?.defaults.targetDir ?? DEFAULT_ASSETS_DIR
     const ext = activeTurn.mimeType === "image/svg+xml" ? ".svg" : activeTurn.mimeType === "image/webp" ? ".webp" : activeTurn.mimeType === "image/jpeg" ? ".jpg" : ".png"
     const slug = (activeSession?.title ?? "asset").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 36) || "asset"
-    setExportPath(activeTurn.exportedPaths?.at(-1) ?? `${dir}/${slug}_t${activeTurn.index}${ext}`)
+    setExportPath((cur) => (turnChanged || !cur ? (activeTurn.exportedPaths?.at(-1) ?? `${dir}/${slug}_t${activeTurn.index}${ext}`) : cur))
   }, [activeTurn, activeSession?.title, imageStatus?.defaults.targetDir])
 
   const isSvgTurn = activeTurn?.mimeType === "image/svg+xml"
@@ -577,9 +614,9 @@ export function AssetsView(props: {
   const syncControlsFromTurn = (t: AssetStudioTurnDTO) => {
     if (t.category) setCategory(t.category)
     setFormat(t.format)
-    setAspectRatio(t.aspectRatio)
-    setSize(t.size)
-    setBackground(t.background)
+    pickAspectRatio(t.aspectRatio)
+    pickSize(t.size)
+    pickBackground(t.background)
     setPalette(t.colorFont?.palette ?? [])
     setOutlineColor(t.colorFont?.outlineColor ?? "")
     setFontFamily(t.colorFont?.fontFamily ?? "")
@@ -613,8 +650,8 @@ export function AssetsView(props: {
   const applyPreset = (p: StarterPreset) => {
     setCategory(p.category)
     setFormat(p.format)
-    setAspectRatio(p.aspectRatio)
-    setBackground(p.background)
+    pickAspectRatio(p.aspectRatio)
+    pickBackground(p.background)
     setLighting(p.lighting)
     setShadows(p.shadows)
     setReflections(p.reflections)
@@ -849,6 +886,7 @@ export function AssetsView(props: {
                 {sessions.map((s) => {
                   const latest = s.turns[s.turns.length - 1]
                   const active = s.id === activeSession?.id
+                  const confirming = confirmDeleteId === s.id
                   return (
                     <li key={s.id} className={cx("session-item", active && "is-on")}>
                       <button type="button" className="session-btn" onClick={() => selectSession(s)}>
@@ -864,11 +902,20 @@ export function AssetsView(props: {
                       </button>
                       <button
                         type="button"
-                        className="icon-btn session-del"
-                        title="Delete studio session"
-                        onClick={() => void deleteSession(s.id)}
+                        className={cx(confirming ? "btn btn-danger session-del-confirm" : "icon-btn session-del")}
+                        data-delete-session={s.id}
+                        title={confirming ? "Click again to delete this studio session" : "Delete studio session"}
+                        onClick={() => {
+                          if (confirming) {
+                            setConfirmDeleteId(null)
+                            void deleteSession(s.id)
+                          } else {
+                            setConfirmDeleteId(s.id)
+                          }
+                        }}
+                        onBlur={() => setConfirmDeleteId((cur) => (cur === s.id ? null : cur))}
                       >
-                        ×
+                        {confirming ? "Confirm" : "×"}
                       </button>
                     </li>
                   )
@@ -1305,7 +1352,7 @@ export function AssetsView(props: {
                       className={cx("cat-chip", format === f && "is-on")}
                       onClick={() => {
                         setFormat(f)
-                        if (f === "jpeg" && background === "transparent") setBackground("opaque")
+                        if (f === "jpeg" && background === "transparent") pickBackground("opaque")
                       }}
                     >
                       {FORMAT_LABEL[f]}
@@ -1315,7 +1362,7 @@ export function AssetsView(props: {
                 <div className="two-col">
                   <label className="field">
                     <span>Aspect</span>
-                    <select value={aspectRatio} onChange={(e) => setAspectRatio(e.target.value as ImageAspectRatio)}>
+                    <select value={aspectRatio} onChange={(e) => pickAspectRatio(e.target.value as ImageAspectRatio)}>
                       {IMAGE_ASPECT_RATIOS.map((ar) => (
                         <option key={ar} value={ar}>
                           {ar}
@@ -1325,7 +1372,7 @@ export function AssetsView(props: {
                   </label>
                   <label className="field">
                     <span>Resolution</span>
-                    <select value={size} onChange={(e) => setSize(e.target.value as ImageSizePreset)}>
+                    <select value={size} onChange={(e) => pickSize(e.target.value as ImageSizePreset)}>
                       {IMAGE_SIZES.map((sz) => (
                         <option key={sz} value={sz}>
                           {sz}
@@ -1339,7 +1386,7 @@ export function AssetsView(props: {
                     type="checkbox"
                     disabled={format === "jpeg"}
                     checked={background === "transparent"}
-                    onChange={(e) => setBackground(e.target.checked ? "transparent" : "opaque")}
+                    onChange={(e) => pickBackground(e.target.checked ? "transparent" : "opaque")}
                   />
                   <span>Transparent background (RGBA alpha / transparent SVG)</span>
                 </label>
