@@ -49,6 +49,8 @@ export interface AgentPrefs {
   /** Undefined until the user picks one; main then picks a default from what is available. */
   backend?: AgentBackend
   model: AgentModel
+  /** True when the user explicitly saved a model in settings. */
+  modelChosen: boolean
   /** Undefined: self-check turns use the job's own model. */
   selfCheckModel?: AgentModel
   claudePath?: string
@@ -66,6 +68,7 @@ export function getAgentPrefs(): AgentPrefs {
   return {
     ...(backend ? { backend } : {}),
     model: storedModel(s.model, backend),
+    modelChosen: Boolean(s.model),
     ...(selfCheckModel ? { selfCheckModel } : {}),
     ...(s.claudePath ? { claudePath: s.claudePath } : {}),
     ...(s.geminiPath ? { geminiPath: s.geminiPath } : {}),

@@ -196,7 +196,11 @@ async function runClaudeCode(req: AgentTurnRequest, turn: Turn, deps: AgentDeps)
 function forwardBackendEvent(turn: Turn, h: AgentTurnHandlers): (ev: AgentEvent) => void {
   return (ev) => {
     if (ev.type === "session") {
-      turn.mapper.emitSession(ev.sessionId)
+      if (!turn.mapper.hasEmittedSession) {
+        turn.mapper.emitSession(ev.sessionId)
+      } else {
+        h.onEvent({ type: "session", sessionId: ev.sessionId })
+      }
       return
     }
     if (ev.type === "done") {

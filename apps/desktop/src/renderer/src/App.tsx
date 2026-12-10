@@ -547,7 +547,8 @@ export function App() {
       const s = agentStatusRef.current
       const claudeReady = s?.claudeCode?.loggedIn
       const geminiReady = s?.geminiCli?.loggedIn
-      if (!settingsOpenRef.current && claudeReady && geminiReady) return
+      const antigravityReady = s?.antigravityCli?.loggedIn
+      if (!settingsOpenRef.current && claudeReady && geminiReady && antigravityReady) return
       void window.river.refreshAgentStatus().then(setAgentStatus, () => {})
     }
     window.addEventListener("focus", onFocus)

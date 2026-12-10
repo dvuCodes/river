@@ -219,9 +219,14 @@ export function useAgentSession(opts?: { onEvent?(event: AgentEvent): void }) {
       turnRef.current = id
       turnModeRef.current = ctx.mode
       lastModelRef.current = model
+      const backendChanged = Boolean(opts?.backend && lastBackendRef.current && lastBackendRef.current !== opts.backend)
+      if (backendChanged) {
+        setSessionByMode({})
+        sessionByModeRef.current = {}
+      }
       if (opts?.backend) lastBackendRef.current = opts.backend
       setTurnId(id)
-      const sessionId = sessionByModeRef.current[ctx.mode]
+      const sessionId = backendChanged ? undefined : sessionByModeRef.current[ctx.mode]
       try {
         await window.river.agentStart({
           turnId: id,

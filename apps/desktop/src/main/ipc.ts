@@ -172,6 +172,7 @@ import { type Approvals, registerApproval } from "./approval"
 import { passageDTO, storyDTO } from "./dto"
 import { validateExternalUrl } from "./externalUrl"
 import { buildImageGenStatus } from "./imageGenPrefs"
+import { defaultModelForBackend } from "./modelPrefs"
 import * as settings from "./settings"
 import { boardHandlers, cardResolver, closeRowGap, jobLogFile, jobRevisable, lookingJobs, riverFileUrl } from "./board"
 import { type ProjectWatch, noteOwnWrite, watchProject } from "./watch"
@@ -546,7 +547,7 @@ async function agentStatus(refreshCli = false): Promise<AgentStatus> {
     encryptionAvailable: await settings.encryptionAvailable(),
     backend,
     backendChosen: prefs.backend !== undefined,
-    model: prefs.model,
+    model: prefs.modelChosen ? prefs.model : defaultModelForBackend(backend),
     knownModels,
     claudeModels,
     geminiModels,

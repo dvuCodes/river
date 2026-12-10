@@ -666,14 +666,17 @@ export async function runGeminiApiTurn(
     createRiverMcpBridge(req, policy.project.root, deps.mcpLaunch ?? defaultMcpLaunch(), deps.baseEnv ?? process.env)
 
   let emittedSession = false
+  let lastEmittedSessionId: string | undefined
   let lastInteractionId = req.sessionId?.trim() || undefined
   let turns = 0
 
-  const emitSessionOnce = (id: string) => {
-    if (emittedSession) return
+  const emitSession = (id: string) => {
+    if (emittedSession && id === lastEmittedSessionId) return
+    const first = !emittedSession
     emittedSession = true
+    lastEmittedSessionId = id
     const ev: AgentEvent = { type: "session", sessionId: id }
-    if (deps.checkpointRef) ev.checkpointRef = deps.checkpointRef
+    if (first && deps.checkpointRef) ev.checkpointRef = deps.checkpointRef
     onEvent(ev)
   }
 
@@ -729,14 +732,14 @@ export async function runGeminiApiTurn(
         signal,
         (id) => {
           lastInteractionId = id
-          emitSessionOnce(id)
+          emitSession(id)
         },
         (delta) => onEvent({ type: "text-delta", text: delta }),
       )
 
       if (parsed.interactionId) {
         lastInteractionId = parsed.interactionId
-        emitSessionOnce(parsed.interactionId)
+        emitSession(parsed.interactionId)
       }
 
       if (parsed.text.trim()) {
@@ -744,7 +747,7 @@ export async function runGeminiApiTurn(
       }
 
       if (parsed.functionCalls.length === 0) {
-        if (!emittedSession) emitSessionOnce(lastInteractionId ?? "")
+        if (!emittedSession) emitSession(lastInteractionId ?? "")
         onEvent({ type: "done", turns })
         return { ...(lastInteractionId ? { sessionId: lastInteractionId } : {}), turns, completed: true }
       }
@@ -840,7 +843,7 @@ export async function runGeminiApiTurn(
       currentInput = functionResults
     }
 
-    if (!emittedSession) emitSessionOnce(lastInteractionId ?? "")
+    if (!emittedSession) emitSession(lastInteractionId ?? "")
     onEvent({ type: "error", message: `Gemini agent reached the maximum of ${maxTurns} turns.` })
     onEvent({ type: "done", turns })
     return { ...(lastInteractionId ? { sessionId: lastInteractionId } : {}), turns, completed: true }

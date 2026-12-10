@@ -24,6 +24,7 @@ import { composeUserPrompt, systemPrompt } from "./prompts"
 import {
   DEFAULT_GEMINI_MODEL,
   GEMINI_MODELS,
+  isValidModel,
   type AgentEvent,
   type AgentTurnHandlers,
   type AgentTurnRequest,
@@ -289,6 +290,9 @@ export interface GeminiCliArgsOptions {
 export function buildGeminiCliArgs(req: AgentTurnRequest, opts: GeminiCliArgsOptions = {}): string[] {
   const prompt = opts.prompt ?? composeUserPrompt(req)
   const model = req.model?.trim() || DEFAULT_GEMINI_MODEL
+  if (!isValidModel(model)) {
+    throw new Error(`Invalid model ${JSON.stringify(String(model).slice(0, 80))}: use a safe model id.`)
+  }
   const args = ["-p", prompt, "-o", "stream-json", "-m", model, "--allowed-mcp-server-names", "river"]
   if (req.sessionId) args.push("-r", req.sessionId)
   if (req.mode === "plan") args.push("--approval-mode", "plan")

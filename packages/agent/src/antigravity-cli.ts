@@ -14,6 +14,7 @@ import { composeUserPrompt, systemPrompt } from "./prompts"
 import {
   DEFAULT_ANTIGRAVITY_MODEL,
   MODEL_ID,
+  isValidModel,
   type AgentEvent,
   type AgentTurnHandlers,
   type AgentTurnRequest,
@@ -255,6 +256,9 @@ export async function openAntigravitySignIn(agyPath?: string, baseEnv: Env = pro
 export function buildAgyArgs(req: AgentTurnRequest, promptText?: string): string[] {
   const prompt = promptText ?? composeUserPrompt(req)
   const model = req.model?.trim() || DEFAULT_ANTIGRAVITY_MODEL
+  if (!isValidModel(model)) {
+    throw new Error(`Invalid model ${JSON.stringify(String(model).slice(0, 80))}: use a safe model id.`)
+  }
   const args = ["-p", prompt, "--output-format", "stream-json", "--model", model]
   if (req.sessionId) args.push("--conversation", req.sessionId)
   if (req.mode === "plan") {
