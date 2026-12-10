@@ -153,5 +153,32 @@ describe("CLI providers and audio commands", () => {
     ])
     expect(dirThenPrompt.code).toBe(0)
     expect(dirThenPrompt.out).toContain("wrote audio/chime_pos.wav")
+
+    const slashPrompt = await cli([
+      "audio",
+      "generate",
+      root,
+      "sci-fi/laser",
+      "--kind",
+      "sfx",
+      "--out",
+      "audio/laser.wav",
+    ])
+    expect(slashPrompt.code).toBe(0)
+    expect(slashPrompt.out).toContain("wrote audio/laser.wav")
+
+    const extraWithFlag = await cli([
+      "audio",
+      "generate",
+      root,
+      "unexpected-extra",
+      "--prompt",
+      "metallic chime",
+      "--kind",
+      "sfx",
+      "--out",
+      "audio/extra.wav",
+    ])
+    expect(extraWithFlag.code).toBe(2)
   })
 })

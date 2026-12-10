@@ -12,7 +12,7 @@ bun --cwd ../river river lint "$PWD"
 bun --cwd ../river river paths "$PWD" --summary
 ```
 
-Every command takes the folder the same way: `river <command> [dir]`, and `river <command> <subcommand> [dir]` for `frames`, `captures`, `checkpoints`, `godot`, `voice`, `i18n`, `board`, `card`, `mark`, `job`, `write-job`, `asset-job` and `asset`. `river --help` lists them.
+Every command takes the folder the same way: `river <command> [dir]`, and `river <command> <subcommand> [dir]` for `frames`, `captures`, `checkpoints`, `godot`, `voice`, `i18n`, `board`, `card`, `mark`, `job`, `write-job`, `asset-job`, `asset`, `asset-studio` and `audio`. `river --help` lists them.
 
 ## The files
 

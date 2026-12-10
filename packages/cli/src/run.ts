@@ -566,13 +566,22 @@ export async function run(argv: string[], io: RunIo = {}): Promise<number> {
           return await cmdAudio(sub, { ...values, root: root(args[0]) }, out, err)
         }
         if (sub === "generate") {
-          const [first, second] = upTo(args, 2, 'audio generate [dir] --prompt "..." --kind sfx --out <path>')
+          const maxArgs = values.prompt !== undefined ? 1 : 2
+          const [first, second] = upTo(args, maxArgs, 'audio generate [dir] --prompt "..." --kind sfx --out <path>')
           let prompt = values.prompt
           let dir: string | undefined
           if (prompt !== undefined) {
             dir = first
           } else if (first !== undefined && second !== undefined) {
-            if (isPathArg(cwd, first) && !isPathArg(cwd, second)) {
+            const firstExists = existsSync(resolve(cwd, first))
+            const secondExists = existsSync(resolve(cwd, second))
+            const firstIsDir =
+              firstExists && !secondExists
+                ? true
+                : !firstExists && secondExists
+                  ? false
+                  : isPathArg(cwd, first) && !isPathArg(cwd, second)
+            if (firstIsDir) {
               dir = first
               prompt = second
             } else {

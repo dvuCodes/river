@@ -115,8 +115,13 @@ export function registerApproval(deps: ApprovalDeps): Approvals {
     win.on("closed", () => {
       if (slot === s) slot = null
     })
+    let shown = false
     const showWindow = () => {
-      if (!win.isDestroyed() && !win.isVisible()) win.show()
+      if (shown || win.isDestroyed()) return
+      shown = true
+      win.off("ready-to-show", showWindow)
+      win.webContents.off("did-finish-load", showWindow)
+      if (!win.isVisible()) win.show()
     }
     win.once("ready-to-show", showWindow)
     win.webContents.once("did-finish-load", showWindow)

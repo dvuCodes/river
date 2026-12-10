@@ -281,9 +281,9 @@ describe("image provider registry and Gemini Nano Banana 3", () => {
             {
               error: {
                 code: 400,
-                message: `API key not valid. Please pass a valid API key. (${secret})`,
+                message: `${"x".repeat(385)} API key not valid. (${secret})`,
                 status: "INVALID_ARGUMENT",
-                details: [{ reason: "API_KEY_INVALID" }],
+                details: [{ reason: "OTHER_DETAIL" }, { reason: "API_KEY_INVALID" }],
               },
             },
           ]),
@@ -293,11 +293,16 @@ describe("image provider registry and Gemini Nano Banana 3", () => {
       res.writeHead(200, { "Content-Type": "application/json" })
       res.end(JSON.stringify({ id: "int_bad", status: "completed", output_image: { mime_type: "image/png", data: Buffer.from("not-png").toString("base64") } }))
     })
-    await expect(
-      generateImage({ prompt: "x" }, { apiKey: secret, baseUrl: badImageUrl }, {
+    let boundaryErr = ""
+    try {
+      await generateImage({ prompt: "x" }, { apiKey: secret, baseUrl: badImageUrl }, {
         fetch: (url, init) => fetch(url, { ...init, headers: { ...(init?.headers as Record<string, string>), "x-fail": "400-key-array" } }),
-      }),
-    ).rejects.toThrow(/rejected the API key \(HTTP 400\).*API key not valid.*\[redacted\]/)
+      })
+    } catch (err) {
+      boundaryErr = (err as Error).message
+    }
+    expect(boundaryErr).toMatch(/rejected the API key \(HTTP 400\)/)
+    expect(boundaryErr).not.toContain(secret.slice(0, 8))
     await expect(generateImage({ prompt: "x" }, { apiKey: secret, baseUrl: badImageUrl })).rejects.toThrow(/invalid or unsupported image bytes/)
 
     const ac = new AbortController()
