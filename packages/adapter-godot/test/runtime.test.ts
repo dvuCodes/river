@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { createPlaytest, exportStory, parseTwee3, type ExportedStory, type StateSchema } from "@river/core"
 import { afterAll, describe, expect, it } from "vitest"
-import { GODOT_BATCH_SCRIPT, GODOT_RUNTIME_DIR, installGodotRuntime } from "../src/index"
+import { GODOT_BATCH_SCRIPT, GODOT_CAPTURE_FRAMES_SCRIPT, GODOT_CAPTURE_SCRIPT, GODOT_RUNTIME_DIR, extractGodotWarnings, installGodotRuntime } from "../src/index"
 
 const bin = process.env.GODOT_BIN
 const scratch = mkdtempSync(path.join(tmpdir(), "river-godot-runtime-"))
@@ -1070,22 +1070,99 @@ describe.skipIf(!bin)("Godot 4 runtime storylets and @auto interrupts (GODOT_BIN
     expect(JSON.parse(line!.slice("TRACE ".length))).toEqual(coreDeckTrace())
   })
 
-  it("batch_capture.gd parses under strict warnings and exits 1 on a scene it cannot load", async () => {
+  it("bundled capture scripts parse under strict warnings and exit 1 on a scene they cannot load", async () => {
     const projectDir = path.join(scratch, "godot-batch")
     mkdirSync(projectDir, { recursive: true })
-    // The batch script runs from outside the game's addons/, so the game's own unsafe_* warnings apply to it too.
+    // Bundled tools run from outside the game's addons/, so the game's own unsafe_* warnings apply to them too.
     const unsafe = ["unsafe_property_access", "unsafe_method_access", "unsafe_cast", "unsafe_call_argument"].map((w) => `gdscript/warnings/${w}=2`)
     writeFileSync(path.join(projectDir, "project.godot"), `${STRICT_PROJECT_GODOT}${unsafe.join("\n")}\n`, "utf8")
-    const script = GODOT_BATCH_SCRIPT.replace(/\\/g, "/")
-    const check = await runGodot(bin!, ["--headless", "--path", projectDir, "--check-only", "-s", script])
-    expect(check.output).not.toMatch(/SCRIPT ERROR|Parse Error/)
-    expect(check.code, check.output).toBe(0)
 
+    for (const toolScript of [GODOT_BATCH_SCRIPT, GODOT_CAPTURE_SCRIPT, GODOT_CAPTURE_FRAMES_SCRIPT]) {
+      const normalized = toolScript.replace(/\\/g, "/")
+      const check = await runGodot(bin!, ["--headless", "--path", projectDir, "--check-only", "-s", normalized])
+      expect(check.output, toolScript).not.toMatch(/SCRIPT ERROR|Parse Error/)
+      expect(check.code, `${toolScript}:\n${check.output}`).toBe(0)
+    }
+
+    const batchScript = GODOT_BATCH_SCRIPT.replace(/\\/g, "/")
     const manifest = path.join(projectDir, "batch.json").replace(/\\/g, "/")
     const outDir = path.join(projectDir, "out").replace(/\\/g, "/")
     writeFileSync(manifest, JSON.stringify([{ id: "nope", scene: "res://missing.tscn", setup: "", outDir, count: 1, ticks: 3 }]), "utf8")
-    const res = await runGodot(bin!, ["--headless", "--path", projectDir, "-s", script, "--", `--manifest=${manifest}`])
-    expect(res.code, res.output).toBe(1)
-    expect(res.output).toContain("batch_capture: shot nope cannot load scene res://missing.tscn")
+    const batchRes = await runGodot(bin!, ["--headless", "--path", projectDir, "-s", batchScript, "--", `--manifest=${manifest}`])
+    expect(batchRes.code, batchRes.output).toBe(1)
+    expect(batchRes.output).toContain("batch_capture: shot nope cannot load scene res://missing.tscn")
+
+    const capScript = GODOT_CAPTURE_SCRIPT.replace(/\\/g, "/")
+    const capRes = await runGodot(bin!, ["--headless", "--path", projectDir, "-s", capScript, "--", "--scene=res://missing.tscn", `--out=${outDir}/frame_00.png`])
+    expect(capRes.code, capRes.output).toBe(1)
+    expect(capRes.output).toContain("capture: cannot load scene res://missing.tscn")
+
+    const framesScript = GODOT_CAPTURE_FRAMES_SCRIPT.replace(/\\/g, "/")
+    const framesRes = await runGodot(bin!, [
+      "--headless", "--path", projectDir, "-s", framesScript, "--",
+      "--scene=res://missing.tscn", `--out=${outDir}/frame`, "--count=2", "--ticks=2",
+    ])
+    expect(framesRes.code, framesRes.output).toBe(1)
+    expect(framesRes.output).toContain("capture_frames: cannot load scene res://missing.tscn")
+  })
+
+  it("real SceneTree frame stepping advances Timer, Tween, and physics ticks, and extractGodotWarnings reads real Godot stderr", async () => {
+    const projectDir = path.join(scratch, "godot-stepping")
+    mkdirSync(projectDir, { recursive: true })
+    writeFileSync(path.join(projectDir, "project.godot"), STRICT_PROJECT_GODOT, "utf8")
+
+    const stepScript = `extends SceneTree
+
+var _physics_ticks: int = 0
+var _timer_fired: bool = false
+var _tween_val: float = 0.0
+
+
+func _initialize() -> void:
+	_run.call_deferred()
+
+
+func _set_tween_val(v: float) -> void:
+	_tween_val = v
+
+
+func _run() -> void:
+	var host: Node = Node.new()
+	var timer: Timer = Timer.new()
+	timer.wait_time = 0.05
+	timer.one_shot = true
+	timer.timeout.connect(func() -> void:
+		_timer_fired = true
+	)
+	host.add_child(timer)
+	root.add_child(host)
+	timer.start()
+
+	var tw: Tween = create_tween()
+	tw.tween_method(_set_tween_val, 0.0, 1.0, 0.08)
+
+	physics_frame.connect(func() -> void:
+		_physics_ticks += 1
+	)
+
+	push_warning("sample live warning")
+	for _i: int in 8:
+		await physics_frame
+		await process_frame
+
+	var ok: bool = _physics_ticks >= 8 and _timer_fired and _tween_val > 0.5
+	if ok:
+		print("STEP_OK ticks=%d tween=%.2f" % [_physics_ticks, _tween_val])
+		quit(0)
+	else:
+		printerr("STEP_FAIL ticks=%d timer=%s tween=%.2f" % [_physics_ticks, str(_timer_fired), _tween_val])
+		quit(1)
+`
+    writeFileSync(path.join(projectDir, "test_step.gd"), stepScript, "utf8")
+    const res = await runGodot(bin!, ["--headless", "--path", projectDir, "-s", "res://test_step.gd"])
+    expect(res.code, res.output).toBe(0)
+    expect(res.output).toContain("STEP_OK")
+    const warnings = extractGodotWarnings(res.output)
+    expect(warnings.some((w) => w.includes("WARNING: sample live warning") && w.includes("res://test_step.gd"))).toBe(true)
   })
 })
