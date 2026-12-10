@@ -445,11 +445,33 @@ function openChoices() {
   });
 }
 
+function evalInlineCond(expr) {
+  const s = String(expr || "").trim();
+  if (s.startsWith("not ")) return !evalInlineCond(s.slice(4));
+  const m = /^([A-Za-z_][A-Za-z0-9_.]*)\s*(==|!=|<=|>=|<|>)\s*(.+)$/.exec(s);
+  if (m) {
+    const a = state[m[1]];
+    const raw = m[3].trim();
+    const b = raw === "true" ? true : raw === "false" ? false : /^-?\\d+(\\.\\d+)?$/.test(raw) ? Number(raw) : raw.replace(/^"|"$/g, "");
+    if (m[2] === "==") return a === b;
+    if (m[2] === "!=") return a !== b;
+    if (m[2] === "<") return a < b;
+    if (m[2] === "<=") return a <= b;
+    if (m[2] === ">") return a > b;
+    if (m[2] === ">=") return a >= b;
+  }
+  return Boolean(state[s]);
+}
+
 function renderTemplate(text) {
-  return String(text || "").replace(/\\{([A-Za-z_][A-Za-z0-9_.]*)\\}/g, (_, k) => {
+  let out = String(text || "").replace(/\\{when\\s+([^:}]+):([^|}]*)(?:\\|([^}]*))?\\}/g, (_, cond, yes, no) =>
+    (evalInlineCond(cond) ? yes : no || "").trim(),
+  );
+  out = out.replace(/\\{([A-Za-z_][A-Za-z0-9_.]*)\\}/g, (_, k) => {
     const v = state[k];
     return v === undefined ? "{" + k + "}" : Array.isArray(v) ? v.join(", ") : String(v);
   });
+  return out;
 }
 
 function enter(id) {

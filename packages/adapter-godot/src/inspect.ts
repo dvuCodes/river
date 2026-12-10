@@ -543,9 +543,10 @@ function parseScriptHeader(resPath: string, text: string): GodotScriptSummary {
       isTool = true
       continue
     }
-    const cls = /^class_name\s+([A-Za-z_]\w*)/.exec(line)
+    const cls = /^class_name\s+([A-Za-z_]\w*)(?:\s+extends\s+("[^"]+"|[A-Za-z_][\w.]*))?/.exec(line)
     if (cls) {
       className = cls[1]
+      if (cls[2]) extendsType = unquoteGodotString(cls[2])
       continue
     }
     const ext = /^extends\s+("[^"]+"|[A-Za-z_][\w.]*)/.exec(line)
