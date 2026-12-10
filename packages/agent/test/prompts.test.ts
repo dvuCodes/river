@@ -85,15 +85,17 @@ describe("prompts", () => {
     expect(turnContext(req())).toBe("")
   })
 
-  it("keeps the claude-code command line under the Windows limit with the brief and voice at their caps", () => {
+  it("keeps the claude-code command line under the Windows limit with the brief and voice at their caps when using a prompt file", () => {
     for (const mode of ["story", "writer"] as const) {
       const r = req({ mode, writingId: "j_w1", brief: "b".repeat(BRIEF_MAX + 100), voice: "v".repeat(VOICE_MAX + 100), backend: "claude-code" })
       const args = buildClaudeCodeArgs(r, {
         root: "C:/games/park",
         approvalPipe: "\\\\.\\pipe\\river-approval-1234567890",
         mcpLaunch: { command: "C:/node/node.exe", args: ["--import", "file:///C:/river/node_modules/tsx/dist/loader.mjs", "C:/river/packages/mcp/src/main.ts"] },
+        systemPromptFile: "C:/tmp/river-sysprompt-test.txt",
       })
       expect(args.join(" ").length).toBeLessThan(30_000)
+      expect(args).toContain("--append-system-prompt-file=C:/tmp/river-sysprompt-test.txt")
       expect(args).toContain("--include-partial-messages")
     }
   })

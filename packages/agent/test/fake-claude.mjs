@@ -4,7 +4,7 @@
 // - `auth status --json`        -> JSON from FAKE_CLAUDE_AUTH (exit 1 when loggedIn is false)
 // - `-p ...`                    -> records argv/stdin/env to FAKE_CLAUDE_RECORD, then prints
 //                                  recorded stream-json lines (init, text, a story_lint tool_use, result)
-import { writeFileSync } from "node:fs"
+import { readFileSync, writeFileSync } from "node:fs"
 
 const argv = process.argv.slice(2)
 
@@ -25,7 +25,19 @@ process.stdin.on("end", () => {
   if (process.env.FAKE_CLAUDE_RECORD) {
     const env = {}
     for (const k of Object.keys(process.env)) env[k.toUpperCase()] = true
-    writeFileSync(process.env.FAKE_CLAUDE_RECORD, JSON.stringify({ argv, stdin, cwd: process.cwd(), envKeys: Object.keys(env) }))
+    const promptFileArg = argv.find((a) => a.startsWith("--append-system-prompt-file="))
+    const systemPromptFile = promptFileArg ? promptFileArg.slice("--append-system-prompt-file=".length) : undefined
+    const systemPromptFileContent = systemPromptFile ? readFileSync(systemPromptFile, "utf8") : undefined
+    writeFileSync(
+      process.env.FAKE_CLAUDE_RECORD,
+      JSON.stringify({
+        argv,
+        stdin,
+        cwd: process.cwd(),
+        envKeys: Object.keys(env),
+        ...(systemPromptFile ? { systemPromptFile, systemPromptFileContent } : {}),
+      }),
+    )
   }
   if (process.env.FAKE_CLAUDE_HANG) {
     process.stdout.write(JSON.stringify({ type: "system", subtype: "init", session_id: "fake-hang" }) + "\n")

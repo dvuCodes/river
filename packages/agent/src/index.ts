@@ -25,6 +25,7 @@ export {
 } from "./policy"
 export {
   APPROVAL_TOOL,
+  INLINE_SYSTEM_PROMPT_MAX,
   buildClaudeCodeArgs,
   claudeCodeEnv,
   claudeCodeStdin,

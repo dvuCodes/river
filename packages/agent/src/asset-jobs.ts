@@ -690,6 +690,9 @@ async function resolveParentAssetRefs(
     const kept = assets.filter((a) => a.accepted)
     if (kept.length > 0) selected = kept
   }
+  if (previousInteractionId === undefined && selected.length === 1) {
+    previousInteractionId = selected[0]?.interactionId
+  }
 
   const refs: { relPath: string; description: string }[] = []
   for (const a of selected) {
@@ -752,6 +755,8 @@ export async function reviseAssetJob(
   }
   const queued = queuedAssetJob(mark, parent.board, config, spec, parent.id)
 
+  const sameProvider = !parent.assetSpec?.provider || parent.assetSpec.provider === config.provider
+
   return liveRun(queued.id, async (signal) => {
     const stop = await reserveJob(root, queued, "you", check)
     try {
@@ -764,7 +769,7 @@ export async function reviseAssetJob(
           mark,
           revisionReplies: replies,
           initialRefs: refs,
-          ...(previousInteractionId && config.count === 1 ? { previousInteractionId } : {}),
+          ...(previousInteractionId && sameProvider ? { previousInteractionId } : {}),
         },
         signal,
         deps,
