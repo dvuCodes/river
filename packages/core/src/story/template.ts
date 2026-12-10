@@ -153,7 +153,7 @@ function renderNodes(list: TemplateNode[], ctx: RenderContext): string {
       case "text": out += n.text; break
       case "var": {
         const v = ctx.state[n.name]
-        out += v === undefined ? `{${n.name}}` : String(v)
+        out += v === undefined ? `{${n.name}}` : Array.isArray(v) ? v.join(", ") : String(v)
         break
       }
       case "when": {

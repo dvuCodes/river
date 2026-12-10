@@ -3,7 +3,7 @@ import { afterChoice, formatClosed, onceKey, openChoices, type ChoiceContext, ty
 import { applyEffects, evalCond, formatCond, initialState } from "../story/cond"
 import { choiceTarget, contentPassages, createStoryIndex, isInterrupt, isStorylet, resolveTarget, startPassage } from "../story/model"
 import { renderProse } from "../story/template"
-import type { GameState, Passage, StateSchema, Story } from "../story/types"
+import type { GameState, Passage, StateSchema, StateValue, Story } from "../story/types"
 
 export interface PlayStep {
   passageId: string
@@ -59,7 +59,7 @@ export interface Playtest {
    */
   drawStorylet(rng?: () => number): Passage | undefined
   /** Set one variable by hand (the playtest state panel). Checks the type against the schema. */
-  setVar(name: string, value: number | string | boolean): void
+  setVar(name: string, value: StateValue): void
   /** Go back one step: the state, the visit counts and the `@once` choices taken are restored with it. */
   undo(): void
   history(): PlayStep[]
@@ -109,7 +109,12 @@ export function createPlaytest(story: Story, schema: StateSchema, opts?: { from?
   }
   // An interrupt's @when sees the visit counts before it is entered, like every passage @when.
   const interruptOpen = (p: Passage) => top().returnTo === undefined && !current().isEnding && (!p.when || evalCond(p.when, top().state, top().visits))
-  const copyStep = (s: PlayStep): PlayStep => ({ ...s, state: { ...s.state }, visits: { ...s.visits }, usedOnce: [...s.usedOnce], cooldowns: { ...s.cooldowns } })
+  const cloneState = (st: GameState): GameState => {
+    const out: GameState = {}
+    for (const [k, v] of Object.entries(st)) out[k] = Array.isArray(v) ? [...v] : v
+    return out
+  }
+  const copyStep = (s: PlayStep): PlayStep => ({ ...s, state: cloneState(s.state), visits: { ...s.visits }, usedOnce: [...s.usedOnce], cooldowns: { ...s.cooldowns } })
   /** Enter a detour (interrupt or storylet) from the current passage. An ending has nowhere to return to. */
   const enterDetour = (p: Passage, turns: number, cooldowns?: Record<string, number>) =>
     push(p.id, applyEffects(top().state, p.onEnter, schema), p.isEnding ? undefined : current().id, true, cooldowns ? { turns, cooldowns } : { turns })
@@ -127,7 +132,7 @@ export function createPlaytest(story: Story, schema: StateSchema, opts?: { from?
 
   return {
     current,
-    state: () => ({ ...top().state }),
+    state: () => cloneState(top().state),
     choices: () => openChoices(current(), top().state, ctx()),
     choose(choiceIndex) {
       const here = current()
@@ -198,9 +203,16 @@ export function createPlaytest(story: Story, schema: StateSchema, opts?: { from?
         case "enum":
           if (typeof value !== "string" || !decl.values.includes(value)) throw new Error(`${name} must be one of ${decl.values.join(", ")}`)
           break
+        case "string":
+          if (typeof value !== "string") throw new Error(`${name} is a string`)
+          break
+        case "set":
+          if (!Array.isArray(value) || !value.every((v) => typeof v === "string")) throw new Error(`${name} is a set of strings`)
+          value = [...new Set(value)].sort()
+          break
       }
       const t = top()
-      steps[steps.length - 1] = { ...t, state: { ...t.state, [name]: value } }
+      steps[steps.length - 1] = { ...t, state: { ...cloneState(t.state), [name]: Array.isArray(value) ? [...value] : value } }
     },
     undo() {
       if (steps.length > 1) steps.pop()

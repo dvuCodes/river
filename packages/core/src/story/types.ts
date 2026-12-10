@@ -41,6 +41,7 @@ export type CmpOp = "==" | "!=" | "<" | "<=" | ">" | ">="
 /** A parsed condition. `@when` and choice `@when` both produce this. */
 export type Cond =
   | { kind: "cmp"; variable: string; op: CmpOp; value: number | string | boolean }
+  | { kind: "has"; variable: string; item: string }
   | { kind: "and"; terms: Cond[] }
   | { kind: "or"; terms: Cond[] }
   | { kind: "not"; term: Cond }
@@ -62,13 +63,14 @@ export interface Cue {
 
 /**
  * One state change. `@set bond += 10` is { variable: "bond", op: "add", amount: 10 }; `-= 10` is add -10;
- * `*= 0.5` is mul 0.5 and `/= 4` is mul 0.25. Numbers clamp to the schema range after every change, and an int
- * variable drops the fraction a `mul` leaves (toward zero).
+ * `*= 0.5` is mul 0.5 and `/= 4` is mul 0.25. On `set` variables, `+= "item"` is { op: "add", amount: "item" }
+ * and `-= "item"` is { op: "remove", amount: "item" }. Numbers clamp to the schema range after every change,
+ * and an int variable drops the fraction a `mul` leaves (toward zero).
  */
 export interface Effect {
   variable: string
-  op: "add" | "mul" | "set"
-  /** A number for number/int variables; a string for enum values; a boolean for bool. */
+  op: "add" | "remove" | "mul" | "set"
+  /** A number for number/int variables; a string for enum/string/set values; a boolean for bool. */
   amount: number | string | boolean
 }
 
@@ -197,12 +199,16 @@ export type VarDecl = (
   | { type: "int"; min?: number; max?: number; initial?: number }
   | { type: "bool"; initial?: boolean }
   | { type: "enum"; values: string[]; initial?: string }
+  | { type: "string"; initial?: string }
+  | { type: "set"; initial?: string[] }
 ) & { engine?: boolean }
 
 export type StateSchema = Record<string, VarDecl>
 
+export type StateValue = number | string | boolean | string[]
+
 /** A value of game state at one moment. */
-export type GameState = Record<string, number | string | boolean>
+export type GameState = Record<string, StateValue>
 
 export type Severity = "error" | "warn" | "info"
 

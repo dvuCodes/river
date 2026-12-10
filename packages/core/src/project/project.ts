@@ -87,6 +87,8 @@ const VarDeclSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("int"), min: z.number().int().optional(), max: z.number().int().optional(), initial: z.number().int().optional(), engine }),
   z.object({ type: z.literal("bool"), initial: z.boolean().optional(), engine }),
   z.object({ type: z.literal("enum"), values: z.array(z.string()).min(1), initial: z.string().optional(), engine }),
+  z.object({ type: z.literal("string"), initial: z.string().optional(), engine }),
+  z.object({ type: z.literal("set"), initial: z.array(z.string()).optional(), engine }),
 ])
 
 const StateSchemaSchema = z.record(z.string(), VarDeclSchema)

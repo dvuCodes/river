@@ -25,8 +25,11 @@ export interface PathOptions {
 export function initialBoxes(schema: StateSchema): Box[] {
   const init = initialState(schema)
   const terms: Cond[] = Object.keys(schema)
-    .filter((v) => !schema[v]!.engine)
-    .map((variable) => ({ kind: "cmp", variable, op: "==", value: init[variable]! }))
+    .filter((v) => {
+      const decl = schema[v]!
+      return !decl.engine && decl.type !== "string" && decl.type !== "set"
+    })
+    .map((variable) => ({ kind: "cmp", variable, op: "==", value: init[variable] as number | string | boolean }))
   return terms.length === 0 ? anyState() : narrow(anyState(), { kind: "and", terms }, schema)
 }
 

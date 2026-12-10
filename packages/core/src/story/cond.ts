@@ -1,4 +1,4 @@
-import type { CmpOp, Cond, Effect, GameState, StateSchema, VarDecl } from "./types"
+import type { CmpOp, Cond, Effect, GameState, StateSchema, StateValue, VarDecl } from "./types"
 
 type Value = number | string | boolean
 
@@ -10,11 +10,14 @@ type Token =
   | { t: "lp" }
   | { t: "rp" }
   | { t: "visit"; fn: "visited" | "visits"; id: string }
+  | { t: "has"; variable: string; item: string }
 
 const KEYWORDS = new Set(["and", "or", "not", "true", "false"])
 const IDENT = /^[A-Za-z_][A-Za-z0-9_.]*$/
 /** `visited(id)`, `visits("odd id")`. The id is anything up to ")" (a quoted id may hold ")"). */
 const VISIT_CALL = /^(visited|visits)\s*\(\s*("(?:[^"\\]|\\.)*"|[^()"]*?)\s*\)/
+/** `has(inventory, "rusty key")` or `has(tags, stealth)`. */
+const HAS_CALL = /^has\s*\(\s*([A-Za-z_][A-Za-z0-9_.]*)\s*,\s*("(?:[^"\\]|\\.)*"|[A-Za-z_][A-Za-z0-9_.-]*)\s*\)/
 
 function tokenize(src: string): Token[] {
   const out: Token[] = []
@@ -34,6 +37,20 @@ function tokenize(src: string): Token[] {
       if (id === "") throw new Error(`${call[1]}() needs a passage id in "${src}"`)
       out.push({ t: "visit", fn: call[1] as "visited" | "visits", id })
       i += call[0].length
+      continue
+    }
+    // `has(varName, "item")`: only with "(" right after, so `has` stays a legal variable name.
+    const hasCall = HAS_CALL.exec(src.slice(i))
+    if (hasCall && (i === 0 || !/[A-Za-z0-9_.]/.test(src[i - 1]!))) {
+      const variable = hasCall[1]!
+      const rawItem = hasCall[2]!.trim()
+      let item = rawItem
+      if (rawItem.startsWith('"')) {
+        if (rawItem.length < 2 || !rawItem.endsWith('"')) throw new Error(`unterminated string in "${src}"`)
+        item = rawItem.slice(1, -1).replace(/\\(.)/g, "$1")
+      }
+      out.push({ t: "has", variable, item })
+      i += hasCall[0].length
       continue
     }
     if (c === "(") { out.push({ t: "lp" }); i++; continue }
@@ -99,6 +116,10 @@ export function parseCond(src: string): Cond {
       pos++
       return { kind: "visit", passageId: t.id, op: op.v, value: v.v }
     }
+    if (t.t === "has") {
+      pos++
+      return { kind: "has", variable: t.variable, item: t.item }
+    }
     if (t.t === "lp") {
       pos++
       const inner = parseOr()
@@ -149,6 +170,7 @@ export function formatCond(cond: Cond): string {
   const wrap = (c: Cond) => (c.kind === "and" || c.kind === "or" ? `(${formatCond(c)})` : formatCond(c))
   switch (cond.kind) {
     case "cmp": return `${cond.variable} ${cond.op} ${formatValue(cond.value)}`
+    case "has": return `has(${cond.variable}, ${JSON.stringify(cond.item)})`
     case "and": return cond.terms.map(wrap).join(" and ")
     case "or": return cond.terms.map(wrap).join(" or ")
     case "not": return `not ${wrap(cond.term)}`
@@ -180,9 +202,16 @@ export function evalCond(cond: Cond, state: GameState, visits: Readonly<Record<s
     case "or": return cond.terms.some((t) => evalCond(t, state, visits))
     case "not": return !evalCond(cond.term, state, visits)
     case "visit": return compare(Object.hasOwn(visits, cond.passageId) ? visits[cond.passageId]! : 0, cond.op, cond.value)
+    case "has": {
+      const v = state[cond.variable]
+      return Array.isArray(v) && v.includes(cond.item)
+    }
     case "cmp": {
       const a = state[cond.variable]
-      const b = cond.value
+      let b: StateValue = cond.value
+      if (typeof a === "number" && typeof cond.value === "string" && Object.hasOwn(state, cond.value) && typeof state[cond.value] === "number") {
+        b = state[cond.value]!
+      }
       if (cond.op === "==") return a === b
       if (cond.op === "!=") return a !== b
       if (typeof a !== "number" || typeof b !== "number") return false
@@ -208,21 +237,24 @@ function splitTopLevel(src: string): string[] {
   return parts
 }
 
-function parseEffectValue(raw: string, whole: string): Value {
+function parseEffectValue(raw: string, whole: string): { value: Value; quoted: boolean } {
   const s = raw.trim()
   if (s === "") throw new Error(`missing value in "${whole}"`)
-  if (s === "true") return true
-  if (s === "false") return false
-  if (/^-?\d+(\.\d+)?$/.test(s)) return Number(s)
+  if (s === "true") return { value: true, quoted: false }
+  if (s === "false") return { value: false, quoted: false }
+  if (/^-?\d+(\.\d+)?$/.test(s)) return { value: Number(s), quoted: false }
   if (s.startsWith('"')) {
     if (s.length < 2 || !s.endsWith('"')) throw new Error(`unterminated string in "${whole}"`)
-    return s.slice(1, -1).replace(/\\(.)/g, "$1")
+    return { value: s.slice(1, -1).replace(/\\(.)/g, "$1"), quoted: true }
   }
-  if (IDENT.test(s)) return s
+  if (IDENT.test(s)) return { value: s, quoted: false }
   throw new Error(`bad value "${s}" in "${whole}"`)
 }
 
-/** Parse "bond += 10, energy -= 5, bond *= 0.5, bond /= 2, mood = CALM". "-=" adds the negative, "/=" multiplies by the inverse. */
+/**
+ * Parse "bond += 10, energy -= 5, bond *= 0.5, bond /= 2, mood = CALM, location = \"camp\", inventory += \"key\"".
+ * Numeric "-=" adds the negative, "/=" multiplies by the inverse; string "+="/"-=" add/remove set items.
+ */
 export function parseEffects(src: string): Effect[] {
   if (src.trim() === "") return []
   return splitTopLevel(src).map((part): Effect => {
@@ -231,9 +263,12 @@ export function parseEffects(src: string): Effect[] {
     if (!m) throw new Error(`bad effect "${whole}" (expected "var += n", "var -= n", "var *= n", "var /= n" or "var = value")`)
     const variable = m[1]!
     const op = m[2]!
-    const value = parseEffectValue(m[3]!, whole)
+    const { value, quoted } = parseEffectValue(m[3]!, whole)
     if (op === "=") return { variable, op: "set", amount: value }
-    if (typeof value !== "number") throw new Error(`"${op}" needs a number in "${whole}"`)
+    if ((op === "+=" || op === "-=") && quoted && typeof value === "string") {
+      return { variable, op: op === "+=" ? "add" : "remove", amount: value }
+    }
+    if (typeof value !== "number") throw new Error(`"${op}" needs a number${op === "+=" || op === "-=" ? " or quoted string" : ""} in "${whole}"`)
     if (op === "/=" && value === 0) throw new Error(`cannot divide by 0 in "${whole}"`)
     if (op === "*=") return { variable, op: "mul", amount: value }
     if (op === "/=") return { variable, op: "mul", amount: 1 / value }
@@ -245,6 +280,8 @@ export function formatEffects(effects: Effect[]): string {
   return effects
     .map((e) => {
       if (typeof e.amount === "number" && e.op === "add") return e.amount < 0 ? `${e.variable} -= ${-e.amount}` : `${e.variable} += ${e.amount}`
+      if (typeof e.amount === "string" && e.op === "add") return `${e.variable} += ${JSON.stringify(e.amount)}`
+      if (typeof e.amount === "string" && e.op === "remove") return `${e.variable} -= ${JSON.stringify(e.amount)}`
       if (typeof e.amount === "number" && e.op === "mul") return `${e.variable} *= ${e.amount}`
       return `${e.variable} = ${formatValue(e.amount)}`
     })
@@ -260,11 +297,27 @@ export function settleNumber(v: number, decl: VarDecl | undefined): number {
   return v
 }
 
+/** Unique, sorted copy of a string set. */
+function normalizeSet(items: readonly string[]): string[] {
+  return [...new Set(items)].sort()
+}
+
 /** Apply effects and clamp numbers to the schema range. Returns a new object. */
 export function applyEffects(state: GameState, effects: Effect[], schema: StateSchema): GameState {
-  const next: GameState = { ...state }
+  const next: GameState = {}
+  for (const [k, v] of Object.entries(state)) next[k] = Array.isArray(v) ? [...v] : v
   for (const e of effects) {
     const cur = next[e.variable]
+    const decl = schema[e.variable]
+    if (decl?.type === "set" || (typeof e.amount === "string" && (e.op === "add" || e.op === "remove"))) {
+      const items = Array.isArray(cur) ? cur : []
+      if (e.op === "add" && typeof e.amount === "string") {
+        next[e.variable] = normalizeSet([...items, e.amount])
+      } else if (e.op === "remove" && typeof e.amount === "string") {
+        next[e.variable] = normalizeSet(items.filter((x) => x !== e.amount))
+      }
+      continue
+    }
     const n = typeof cur === "number" ? cur : 0
     const by = typeof e.amount === "number" ? e.amount : 0
     let v: Value
@@ -272,13 +325,14 @@ export function applyEffects(state: GameState, effects: Effect[], schema: StateS
       case "add": v = n + by; break
       case "mul": v = n * by; break
       case "set": v = e.amount; break
+      case "remove": continue
     }
-    next[e.variable] = typeof v === "number" ? settleNumber(v, schema[e.variable]) : v
+    next[e.variable] = typeof v === "number" ? settleNumber(v, decl) : v
   }
   return next
 }
 
-/** The initial value of each variable: decl.initial, else min (number/int, default 0), false, or the first enum value. */
+/** The initial value of each variable: decl.initial, else min (number/int, default 0), false, first enum value, "", or []. */
 export function initialState(schema: StateSchema): GameState {
   const s: GameState = {}
   for (const [name, decl] of Object.entries(schema)) {
@@ -292,6 +346,12 @@ export function initialState(schema: StateSchema): GameState {
         break
       case "enum":
         s[name] = decl.initial ?? decl.values[0] ?? ""
+        break
+      case "string":
+        s[name] = decl.initial ?? ""
+        break
+      case "set":
+        s[name] = normalizeSet(decl.initial ?? [])
         break
     }
   }
