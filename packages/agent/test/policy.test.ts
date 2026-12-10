@@ -230,4 +230,25 @@ describe("canUseTool policy", () => {
     expect(summary.endsWith("...")).toBe(true)
     expect(summary.length).toBeLessThanOrEqual("Capture 15 shots: ".length + 80)
   })
+
+  it("requires user approval for game_export in story and implement modes, and denies it in other modes", async () => {
+    expect(summarizeToolCall("game_export", { file: "stories/park_walk.twee" })).toBe("Export story stories/park_walk.twee")
+    expect(summarizeToolCall("game_export", {})).toBe("Export all stories")
+
+    for (const mode of ["story", "implement"] as const) {
+      const { seen, onPermission } = recorder()
+      const can = createCanUseTool({ mode, project, ...(mode === "implement" ? { plan: plan() } : {}), onPermission })
+      const res = await can("mcp__river__game_export", { file: "stories/park_walk.twee" }, opts("toolu_exp"))
+      expect(res.behavior).toBe("allow")
+      expect(seen).toHaveLength(1)
+      expect(seen[0]).toMatchObject({ tool: "game_export", summary: "Export story stories/park_walk.twee" })
+    }
+
+    for (const mode of ["plan", "concept", "writer"] as const) {
+      const onPermission = vi.fn()
+      const can = createCanUseTool({ mode, project, onPermission })
+      expect((await can("mcp__river__game_export", {}, opts())).behavior).toBe("deny")
+      expect(onPermission).not.toHaveBeenCalled()
+    }
+  })
 })

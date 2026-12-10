@@ -147,6 +147,7 @@ export const READ_TOOLS = [
   "story_sample_transcripts",
   "story_pacing",
   "story_simulate",
+  "asset_studio_list",
 ] as const
 
 export const WRITE_TOOLS = [
@@ -157,6 +158,7 @@ export const WRITE_TOOLS = [
   "implement_edit",
   "plan_mark_implemented",
   "frames_capture",
+  "game_export",
   "concept_write",
   "mark_claim",
   "mark_reply",
@@ -174,6 +176,9 @@ export const WRITE_TOOLS = [
   "writing_request",
   "writing_write",
   "asset_request",
+  "asset_studio_generate",
+  "asset_studio_edit_svg",
+  "asset_studio_save",
 ] as const
 
 export type RiverToolName = (typeof READ_TOOLS)[number] | (typeof WRITE_TOOLS)[number]
@@ -184,9 +189,9 @@ export type RiverToolName = (typeof READ_TOOLS)[number] | (typeof WRITE_TOOLS)[n
  * Code with river-mcp); no mode has them, a job's runner lays its own answer out, and no job starts another.
  */
 export const MODE_TOOLS: Record<AgentMode, readonly RiverToolName[]> = {
-  story: [...READ_TOOLS, "story_write_passage", "story_add_passage", "story_rename_passage", "story_delete_passage", "story_batch_edit", "voice_note"],
+  story: [...READ_TOOLS, "story_write_passage", "story_add_passage", "story_rename_passage", "story_delete_passage", "story_batch_edit", "voice_note", "game_export"],
   plan: [...READ_TOOLS, "review_reply", "plan_save"],
-  implement: [...READ_TOOLS, "implement_edit", "frames_capture", "plan_mark_implemented", "review_reply"],
+  implement: [...READ_TOOLS, "implement_edit", "frames_capture", "plan_mark_implemented", "review_reply", "game_export"],
   concept: [...READ_TOOLS, "concept_write"],
   writer: [...READ_TOOLS, "writing_write"],
 }

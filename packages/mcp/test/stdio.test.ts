@@ -14,17 +14,18 @@ const example = fileURLToPath(new URL("../../../examples/park-walk/", import.met
 const EXPECTED_TOOLS = [
   "project_info", "story_list", "story_read", "story_lint", "story_paths", "playtest_run",
   "frames_list", "review_list", "plan_list", "plan_read", "board_read", "marks_open", "brief_read",
-  "card_read", "mark_read", "card_view",
+  "card_read", "mark_read", "card_view", "asset_studio_list",
   "story_write_passage", "story_add_passage", "review_reply", "plan_save",
-  "implement_edit", "plan_mark_implemented", "frames_capture",
+  "implement_edit", "plan_mark_implemented", "frames_capture", "game_export",
   "mark_claim", "mark_reply", "board_add_note", "board_add_card", "board_connect", "board_place_row",
   "board_update_note", "board_remove_card", "concept_request",
   "story_outline", "story_read_passage", "story_search", "story_pacing", "story_sample_transcripts", "story_simulate", "voice_read",
   "story_rename_passage", "story_delete_passage", "story_batch_edit", "voice_note", "writing_request", "asset_request",
+  "asset_studio_generate", "asset_studio_edit_svg", "asset_studio_save",
 ]
 
 describe("river-mcp over stdio", () => {
-  it("lists the 45 tools with the loop in its instructions, and answers in text only", { timeout: 60_000 }, async () => {
+  it("lists the 50 tools with the loop in its instructions, and answers in text only", { timeout: 60_000 }, async () => {
     const root = mkdtempSync(join(tmpdir(), "river-mcp-e2e-"))
     cpSync(example, root, { recursive: true })
     // tsx lives in the repo root node_modules, so run from there.
@@ -43,7 +44,7 @@ describe("river-mcp over stdio", () => {
       const instructions = client.getInstructions() ?? ""
       expect(instructions).toMatch(/marks_open[\s\S]*mark_claim[\s\S]*answers: <markId>[\s\S]*mark_reply[\s\S]*concept_request/)
       expect(instructions.length).toBeLessThan(1500)
-      expect(tools).toHaveLength(45)
+      expect(tools).toHaveLength(50)
       for (const name of ["writing_request", "asset_request", "voice_read", "story_outline", "story_batch_edit", "story_sample_transcripts"]) expect(instructions, name).toContain(name)
       // The edit list of story_batch_edit reaches the client as a schema it can fill in: one object shape per op.
       const batch = tools.find((t) => t.name === "story_batch_edit")!.inputSchema.properties?.["edits"] as { items?: unknown } | undefined

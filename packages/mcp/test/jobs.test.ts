@@ -1,7 +1,7 @@
 import { existsSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
-import { launchAssetJob, launchConceptJob, launchWritingJob } from "../src/jobs"
+import { assetJobFlags, launchAssetJob, launchConceptJob, launchWritingJob, runAssetStudioCli } from "../src/jobs"
 import { tempProject } from "./helpers"
 
 let root: string | undefined
@@ -30,6 +30,28 @@ describe("launchWritingJob", () => {
 })
 
 describe("launchAssetJob", () => {
+  it("forwards typography, atmosphere, base-url, and api-mode flags to CLI", () => {
+    const { values, boolFlags } = assetJobFlags({
+      root: "/game",
+      board: "main",
+      markId: "m_1",
+      jobId: "j_1",
+      by: "claude-code",
+      typographyStyle: "bold pixel display",
+      atmosphere: "warm dusk fog",
+      baseUrl: "http://127.0.0.1:4321",
+      apiMode: "generateContent",
+      surfaceConformance: true,
+    })
+    expect(values).toMatchObject({
+      typography: "bold pixel display",
+      atmosphere: "warm dusk fog",
+      "base-url": "http://127.0.0.1:4321",
+      "api-mode": "generateContent",
+    })
+    expect(boolFlags).toEqual(["surface-conform"])
+  })
+
   it("runs the asset-job runner and passes values starting with '-'", { timeout: 60_000 }, async () => {
     root = tempProject()
     const launch = launchAssetJob({
@@ -44,8 +66,20 @@ describe("launchAssetJob", () => {
       aspectRatio: "16:9",
       size: "1K",
       background: "transparent",
+      typographyStyle: "bold geometric",
+      atmosphere: "golden hour",
+      baseUrl: "http://127.0.0.1:9999",
+      apiMode: "interactions",
     })
     await expect(launch).rejects.toThrow(/river: the asset job did not start \(exit 1\):\nriver asset-job: river: no mark -m on board -x/)
     expect(existsSync(join(root, ".river", "logs", "j_launch03.log"))).toBe(true)
+  })
+})
+
+describe("runAssetStudioCli", () => {
+  it("invokes river asset-studio list --json via CLI and parses stdout", { timeout: 60_000 }, async () => {
+    root = tempProject()
+    const result = await runAssetStudioCli(root, "list", [])
+    expect(result).toEqual({ sessions: [] })
   })
 })

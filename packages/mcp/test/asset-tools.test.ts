@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { ASSET_ROLE, ensureBoard, loadBoard, loadProject, saveCard, saveJob, saveMark, type Job } from "@river/core"
 import { createRiverTools } from "../src/tools"
-import type { AssetJobLaunch } from "../src/jobs"
+import type { AssetJobLaunch, AssetStudioSubcommand } from "../src/jobs"
 
 const example = fileURLToPath(new URL("../../../examples/park-walk/", import.meta.url))
 
@@ -63,6 +63,9 @@ describe("asset_request and asset cards in MCP", () => {
       aspectRatio: "16:9",
       size: "2K",
       background: "transparent",
+      typographyStyle: "bold geometric",
+      atmosphere: "misty twilight",
+      apiMode: "generateContent",
       targetDir: "assets/sprites",
     })
     expect(launched).toHaveLength(1)
@@ -77,6 +80,9 @@ describe("asset_request and asset cards in MCP", () => {
       aspectRatio: "16:9",
       size: "2K",
       background: "transparent",
+      typographyStyle: "bold geometric",
+      atmosphere: "misty twilight",
+      apiMode: "generateContent",
       targetDir: "assets/sprites",
     })
     expect(res.text).toContain(launched[0]!.jobId)
@@ -137,5 +143,118 @@ describe("asset_request and asset cards in MCP", () => {
     })
     const viewedSettled = await viewCard.handler({ cardId: settled.id })
     expect(viewedSettled.images).toEqual([{ data: png.toString("base64"), mimeType: "image/png" }])
+
+    // Pending SVG asset card works via board_add_card + card_view too.
+    const svgJob: Job = {
+      ...job,
+      id: "j_asset_svg01",
+      conceptId: "j_asset_svg01",
+      assets: [{ variant: "a", file: "asset_a.svg", mimeType: "image/svg+xml", width: 200, height: 100, render: { ok: true } }],
+    }
+    await saveJob(root, svgJob)
+    mkdirSync(path.join(root, ".river", "jobs", svgJob.id), { recursive: true })
+    writeFileSync(
+      path.join(root, ".river", "jobs", svgJob.id, "asset_a.svg"),
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><g id="icon"><circle cx="50" cy="50" r="30" fill="#00f5d4"/></g></svg>',
+    )
+    const addedSvg = await addCard.handler({ file: ".river/jobs/j_asset_svg01/asset_a.svg" })
+    const svgCardId = /card (c_\w+)/.exec(addedSvg.text)![1]!
+    const viewedSvg = await viewCard.handler({ cardId: svgCardId })
+    expect(viewedSvg.images).toEqual([])
+    expect(viewedSvg.text).toContain("SVG .river/jobs/j_asset_svg01/asset_a.svg: 200x100")
+    expect(viewedSvg.text).toContain("layer icon: visible")
+  })
+
+  it("exposes asset_studio_list, asset_studio_generate, asset_studio_edit_svg, and asset_studio_save via CLI runner", async () => {
+    const project = await loadProject(root)
+    const calls: { sub: AssetStudioSubcommand; args: readonly string[] }[] = []
+    const tools = createRiverTools(project, {
+      author: "claude-code",
+      assetStudioRunner: async (_root, sub, args) => {
+        calls.push({ sub, args })
+        if (sub === "list") return { sessions: [{ id: "s_abc12", title: "HUD", updatedAt: "2026-12-10T00:00:00.000Z", turns: [] }] }
+        if (sub === "show") {
+          return {
+            session: { id: "s_abc12", title: "HUD", updatedAt: "2026-12-10T00:00:00.000Z", turns: [] },
+            turn: { id: "t_1_a", index: 1, prompt: "HUD", file: "turn_1.svg", mimeType: "image/svg+xml", width: 320, height: 120, provider: "gemini", model: "gemini-nano-banana-3" },
+            doc: { width: 320, height: 120, viewBox: "0 0 320 120", layers: [{ id: "bg", label: "bg", visible: true, elementCount: 1, colors: ["#121622"] }], texts: [{ index: 0, text: "HP 100" }], colors: ["#121622"] },
+          }
+        }
+        if (sub === "generate") {
+          return {
+            session: { id: "s_abc12", title: "HUD", updatedAt: "2026-12-10T00:00:00.000Z", turns: [] },
+            turn: { id: "t_1_a", index: 1, prompt: "HUD", file: "turn_1.svg", mimeType: "image/svg+xml", width: 320, height: 120, provider: "gemini", model: "gemini-nano-banana-3" },
+            doc: { width: 320, height: 120, viewBox: "0 0 320 120", layers: [{ id: "bg", label: "bg", visible: true, elementCount: 1, colors: [] }], texts: [], colors: [] },
+          }
+        }
+        if (sub === "edit-svg") {
+          return {
+            session: { id: "s_abc12", title: "HUD", updatedAt: "2026-12-10T00:00:00.000Z", turns: [] },
+            turn: { id: "t_1_a", index: 1, prompt: "HUD", file: "turn_1.svg", mimeType: "image/svg+xml", width: 320, height: 120, provider: "gemini", model: "gemini-nano-banana-3" },
+            doc: { width: 320, height: 120, viewBox: "0 0 320 120", layers: [{ id: "bg", label: "bg", visible: false, elementCount: 1, colors: [] }], texts: [{ index: 0, text: "SHIELD" }], colors: [] },
+          }
+        }
+        return { file: "assets/generated/hud.svg", absPath: path.join(root, "assets/generated/hud.svg"), mimeType: "image/svg+xml", width: 320, height: 120 }
+      },
+    })
+    const call = (name: string, input: unknown = {}) => tools.find((t) => t.name === name)!.handler(input)
+
+    const listed = await call("asset_studio_list")
+    expect(listed.text).toContain('s_abc12  "HUD"')
+    const shown = await call("asset_studio_list", { sessionId: "s_abc12", turnId: "t_1_a" })
+    expect(shown.text).toContain("layer bg: visible")
+    expect(shown.text).toContain('text[0]: "HP 100"')
+
+    const gen = await call("asset_studio_generate", {
+      prompt: "Sci-fi HUD",
+      format: "svg",
+      typographyStyle: "bold geometric",
+      atmosphere: "neon glow",
+      apiMode: "interactions",
+      useBrief: false,
+    })
+    expect(gen.text).toContain("Generated studio turn #1 (t_1_a)")
+    expect(calls.find((c) => c.sub === "generate")!.args).toEqual(
+      expect.arrayContaining([
+        "--prompt=Sci-fi HUD",
+        "--format=svg",
+        "--typography=bold geometric",
+        "--atmosphere=neon glow",
+        "--api-mode=interactions",
+        "--no-brief",
+      ]),
+    )
+
+    const edited = await call("asset_studio_edit_svg", {
+      sessionId: "s_abc12",
+      turnId: "t_1_a",
+      layerVisibility: { bg: false },
+      colorMap: { "#00f5d4": "#ff3b5c" },
+    })
+    expect(edited.text).toContain("Updated SVG turn t_1_a")
+    expect(calls.find((c) => c.sub === "edit-svg")!.args).toEqual(
+      expect.arrayContaining(["--session=s_abc12", "--turn=t_1_a"]),
+    )
+
+    const saved = await call("asset_studio_save", {
+      sessionId: "s_abc12",
+      turnId: "t_1_a",
+      outFile: "assets/generated/hud.svg",
+      overwrite: true,
+    })
+    expect(saved.text).toContain("Saved studio turn t_1_a (session s_abc12) to assets/generated/hud.svg")
+    expect(calls.find((c) => c.sub === "save")!.args).toEqual([
+      "--session=s_abc12",
+      "--turn=t_1_a",
+      "--out=assets/generated/hud.svg",
+      "--overwrite",
+    ])
+
+    // Mutating studio tools are unavailable on concept/writing job servers, while read-only asset_studio_list stays available.
+    const conceptNames = createRiverTools(project, { conceptId: "j_c1" }).map((t) => t.name)
+    expect(conceptNames).toContain("asset_studio_list")
+    expect(conceptNames).not.toContain("asset_studio_generate")
+    expect(conceptNames).not.toContain("asset_studio_edit_svg")
+    expect(conceptNames).not.toContain("asset_studio_save")
   })
 })

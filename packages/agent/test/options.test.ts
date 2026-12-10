@@ -52,11 +52,14 @@ describe("buildQueryOptions", () => {
     const story = buildQueryOptions(req({ mode: "story" }), deps()).allowedTools!
     expect(story).not.toContain("mcp__river__plan_save")
     expect(story).not.toContain("mcp__river__story_write_passage")
-    expect(story).toHaveLength(23)
+    expect(story).not.toContain("mcp__river__game_export")
+    expect(story).toContain("mcp__river__asset_studio_list")
+    expect(story).toHaveLength(24)
 
     const impl = buildQueryOptions(req({ mode: "implement", planId: "p_1" }), deps()).allowedTools!
     expect(impl).not.toContain("mcp__river__implement_edit")
     expect(impl).not.toContain("mcp__river__frames_capture")
+    expect(impl).not.toContain("mcp__river__game_export")
   })
 
   it("starts the river MCP server with root and the mode's tools", () => {
