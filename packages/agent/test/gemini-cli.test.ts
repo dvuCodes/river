@@ -202,6 +202,22 @@ describe("gemini-cli turn with fake-gemini", () => {
     )
   })
 
+  it("forwards googleCloudProject as GOOGLE_CLOUD_PROJECT and GOOGLE_CLOUD_PROJECT_ID to the gemini subprocess", async () => {
+    const events: AgentEvent[] = []
+    await startAgentTurn(
+      req({ root, geminiPath: FAKE, mode: "plan", googleCloudProject: "my-gcp-project-42" }),
+      { onEvent: (e) => events.push(e), onPermission: vi.fn() },
+      { mcpLaunch: launch, baseEnv: { ...process.env, FAKE_GEMINI_RECORD: record } },
+    )
+    expect(events.at(-1)).toEqual({ type: "done", turns: 2 })
+    const rec = JSON.parse(readFileSync(record, "utf8")) as {
+      googleCloudProject?: string
+      googleCloudProjectId?: string
+    }
+    expect(rec.googleCloudProject).toBe("my-gcp-project-42")
+    expect(rec.googleCloudProjectId).toBe("my-gcp-project-42")
+  })
+
   it("kills the gemini CLI process tree on AbortSignal", async () => {
     const events: AgentEvent[] = []
     const ac = new AbortController()

@@ -229,9 +229,18 @@ function findOnPath(name: string, env: Env): string | undefined {
  * Open a NEW terminal window running `gemini` so the user can complete Google's own
  * "Login with Google" OAuth flow. River never sees or stores credentials.
  */
-export async function openGeminiSignIn(geminiPath?: string, baseEnv: Env = process.env): Promise<void> {
+export async function openGeminiSignIn(
+  geminiPath?: string,
+  baseEnv: Env = process.env,
+  googleCloudProject?: string,
+): Promise<void> {
   const cmd = resolveGeminiCommand(geminiPath, baseEnv)
-  const env = { ...geminiCliEnv(baseEnv), ...cmd.env }
+  const project = googleCloudProject?.trim()
+  const env: Env = {
+    ...geminiCliEnv(baseEnv),
+    ...cmd.env,
+    ...(project ? { GOOGLE_CLOUD_PROJECT: project, GOOGLE_CLOUD_PROJECT_ID: project } : {}),
+  }
   const detach = (command: string, args: string[], extra: { windowsVerbatimArguments?: boolean } = {}) =>
     new Promise<void>((resolve, reject) => {
       const child = spawn(command, args, { env, detached: true, stdio: "ignore", ...extra })
@@ -254,7 +263,9 @@ export async function openGeminiSignIn(geminiPath?: string, baseEnv: Env = proce
     return detach(comspec, ["/d", "/c", `start "Gemini sign-in" cmd /k ${quoted}`], { windowsVerbatimArguments: true })
   }
   if (process.platform === "darwin") {
-    const joined = launchParts.map((p) => `'${p.replace(/'/g, `'\\''`)}'`).join(" ")
+    const sq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
+    const envPrefix = project ? `GOOGLE_CLOUD_PROJECT=${sq(project)} GOOGLE_CLOUD_PROJECT_ID=${sq(project)} ` : ""
+    const joined = envPrefix + launchParts.map(sq).join(" ")
     const script = `tell application "Terminal" to do script "${joined.replace(/["\\]/g, "\\$&")}"`
     return detach("osascript", ["-e", script, "-e", 'tell application "Terminal" to activate'])
   }
@@ -510,9 +521,11 @@ export async function runGeminiCliTurn(
 
   try {
     const args = [...cmd.prefixArgs, ...buildGeminiCliArgs(req)]
+    const project = req.googleCloudProject?.trim()
     const env: Env = {
       ...geminiCliEnv(base),
       ...cmd.env,
+      ...(project ? { GOOGLE_CLOUD_PROJECT: project, GOOGLE_CLOUD_PROJECT_ID: project } : {}),
       GEMINI_CLI_SYSTEM_SETTINGS_PATH: tempSettingsFile,
       GEMINI_SYSTEM_MD: tempSystemFile,
     }

@@ -22,6 +22,8 @@ if (process.env.FAKE_GEMINI_RECORD) {
       argv,
       cwd: process.cwd(),
       envKeys,
+      googleCloudProject: process.env.GOOGLE_CLOUD_PROJECT,
+      googleCloudProjectId: process.env.GOOGLE_CLOUD_PROJECT_ID,
       settingsPath,
       settingsContent: settingsPath && existsSync(settingsPath) ? readFileSync(settingsPath, "utf8") : undefined,
       systemMdPath,

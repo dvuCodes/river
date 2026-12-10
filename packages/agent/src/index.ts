@@ -69,6 +69,19 @@ export {
   type GeminiCliRunResult,
   type GeminiCommand,
 } from "./gemini-cli"
+export {
+  AgyStreamMapper,
+  buildAgyArgs,
+  findAgyOnPath,
+  getAntigravityCliStatus,
+  openAntigravitySignIn,
+  parseAgyModelsOutput,
+  resolveAgyCommand,
+  runAntigravityCliTurn,
+  type AgyCommand,
+  type AntigravityCliRunDeps,
+  type AntigravityCliRunResult,
+} from "./antigravity-cli"
 export { approvalPipeName, startApprovalServer, type ApprovalServer, type ApprovalDecider } from "./approval"
 export { MessageMapper, toolResultText } from "./events"
 export { unifiedDiff } from "./diff"

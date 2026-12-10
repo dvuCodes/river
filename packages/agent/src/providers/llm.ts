@@ -7,6 +7,8 @@
  */
 import { startAgentTurn, type AgentDeps } from "../run"
 import {
+  ANTIGRAVITY_MODELS,
+  DEFAULT_ANTIGRAVITY_MODEL,
   DEFAULT_GEMINI_MODEL,
   DEFAULT_MODEL,
   GEMINI_MODELS,
@@ -154,6 +156,19 @@ export const geminiCliLlmProvider: LlmProvider = {
   supportsStreaming: true,
   run(req) {
     return runRiverBackend("gemini-cli", req)
+  },
+}
+
+export const antigravityCliLlmProvider: LlmProvider = {
+  id: "antigravity-cli",
+  label: "Antigravity CLI (agy)",
+  defaultModel: DEFAULT_ANTIGRAVITY_MODEL,
+  models: [...ANTIGRAVITY_MODELS],
+  envKeys: [],
+  supportsTools: true,
+  supportsStreaming: true,
+  run(req) {
+    return runRiverBackend("antigravity-cli", req)
   },
 }
 
@@ -363,6 +378,7 @@ const llmProviders = new Map<string, LlmProvider>([
   [apiKeyLlmProvider.id, apiKeyLlmProvider],
   [geminiApiLlmProvider.id, geminiApiLlmProvider],
   [geminiCliLlmProvider.id, geminiCliLlmProvider],
+  [antigravityCliLlmProvider.id, antigravityCliLlmProvider],
   [openAiCompatibleLlmProvider.id, openAiCompatibleLlmProvider],
 ])
 
