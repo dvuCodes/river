@@ -185,10 +185,11 @@ export function AssetsView(props: {
   imageStatus: ImageGenStatus | null
   onOpenSettings(): void
   onOpenBoard(): void
+  focus?: { tab?: "controls" | "sprites" | "svg" | "audio" | undefined; selectLatest?: boolean | undefined; nonce: number } | undefined
   tick?: number
   active?: boolean
 }) {
-  const { board, imageStatus, onOpenSettings, onOpenBoard, tick = 0, active = true } = props
+  const { board, imageStatus, onOpenSettings, onOpenBoard, focus, tick = 0, active = true } = props
   const [sessions, setSessions] = useState<AssetStudioSessionDTO[]>([])
   const [projectFiles, setProjectFiles] = useState<ProjectAssetFileDTO[]>([])
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
@@ -311,6 +312,26 @@ export function AssetsView(props: {
   useEffect(() => {
     void refreshData()
   }, [refreshData, tick])
+
+  const lastFocusNonceRef = useRef<number | null>(null)
+  useEffect(() => {
+    if (!focus || lastFocusNonceRef.current === focus.nonce) return
+    lastFocusNonceRef.current = focus.nonce
+    if (focus.tab) setInspectorTab(focus.tab)
+    if (focus.selectLatest) {
+      void window.river
+        .assetStudioList()
+        .then((list) => {
+          setSessions(list)
+          const newest = list[0]
+          if (newest) {
+            setActiveSessionId(newest.id)
+            setActiveTurnId(newest.turns[newest.turns.length - 1]?.id ?? null)
+          }
+        })
+        .catch(() => {})
+    }
+  }, [focus])
 
   useSmokeReady("assets", active && !loadingList)
 

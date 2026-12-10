@@ -6,6 +6,7 @@ import { ProjectDrawer } from "./components/ProjectDrawer"
 import { SettingsDialog } from "./components/SettingsDialog"
 import { cx, errorText, isSmoke } from "./util"
 import { type AgentContext, type AgentSession, AgentView, useAgentSession } from "./views/AgentView"
+import { type AssetsTabId, resolveAgentNavigation } from "./views/agentNav"
 import { AssetsView } from "./views/AssetsView"
 import { CanvasView } from "./views/CanvasView"
 import type { AgentIntent } from "./views/FramesView"
@@ -129,6 +130,7 @@ function ProjectViewHost(props: {
   onAskAgentPrompt(prompt: string): void
   storyFocus?: { storyRel?: string | undefined; id: string; nonce: number } | undefined
   frameFocus?: { shotId: string; frame?: number | undefined; nonce: number } | undefined
+  assetsFocus?: { tab?: AssetsTabId | undefined; selectLatest?: boolean | undefined; nonce: number } | undefined
   agentPrefill?: { prompt: string; nonce: number } | undefined
   openBoard: string
   setBoard(b: string): void
@@ -150,6 +152,8 @@ function ProjectViewHost(props: {
   activeContextLabel: string
   onToggleExpandAgent(): void
   onWorktreeApplied(): void
+  followAgent: boolean
+  onToggleFollowAgent(): void
 }) {
   const {
     project,
@@ -179,6 +183,7 @@ function ProjectViewHost(props: {
     onAskAgentPrompt,
     storyFocus,
     frameFocus,
+    assetsFocus,
     agentPrefill,
     openBoard,
     setBoard,
@@ -200,6 +205,8 @@ function ProjectViewHost(props: {
     activeContextLabel,
     onToggleExpandAgent,
     onWorktreeApplied,
+    followAgent,
+    onToggleFollowAgent,
   } = props
   const [visited, setVisited] = useState<ReadonlySet<ViewId>>(() => new Set([view]))
   const [emptyStoryErr, setEmptyStoryErr] = useState<string | null>(null)
@@ -356,6 +363,7 @@ function ProjectViewHost(props: {
           <AssetsView
             active={view === "assets"}
             tick={assetsTick}
+            focus={assetsFocus}
             board={openBoard}
             imageStatus={imageStatus}
             onOpenSettings={onOpenSettings}
@@ -374,6 +382,8 @@ function ProjectViewHost(props: {
             setCtx={setAgentCtx}
             storyRel={storyRel || undefined}
             activeContext={activeContext}
+            followAgent={followAgent}
+            onToggleFollowAgent={onToggleFollowAgent}
             activeContextLabel={activeContextLabel}
             prefill={agentPrefill}
             onSettings={onOpenSettings}
@@ -413,19 +423,40 @@ export function App() {
   const [projectDrawerOpen, setProjectDrawerOpen] = useState(false)
   const [storyFocus, setStoryFocus] = useState<{ storyRel?: string | undefined; id: string; nonce: number } | undefined>()
   const [frameFocus, setFrameFocus] = useState<{ shotId: string; frame?: number | undefined; nonce: number } | undefined>()
+  const [assetsFocus, setAssetsFocus] = useState<{ tab?: AssetsTabId | undefined; selectLatest?: boolean | undefined; nonce: number } | undefined>()
   const [agentPrefill, setAgentPrefill] = useState<{ prompt: string; nonce: number } | undefined>()
+  const [followAgent, setFollowAgent] = useState(true)
+  const onToggleFollowAgent = useCallback(() => setFollowAgent((v) => !v), [])
+  const followAgentRef = useRef(followAgent)
+  followAgentRef.current = followAgent
   const [board, setBoard] = useState<string | null>(null)
   const [canvasTheme, setCanvasTheme] = useState<CanvasTheme>("paper")
-  const agent = useAgentSession()
-  const agentReset = agent.reset
-  const storyRelRef = useRef(storyRel)
-  storyRelRef.current = storyRel
-  const rootRef = useRef<string | null>(null)
 
   const navigateView = useCallback((next: ViewId) => {
     setView(next)
     if (next !== "agent") setLastStageView(next)
   }, [])
+
+  const agent = useAgentSession({
+    onEvent: (event) => {
+      if (!followAgentRef.current) return
+      const target = resolveAgentNavigation(event)
+      if (!target) return
+      navigateView(target.view)
+      if (target.view === "assets") {
+        setAssetsFocus({ tab: target.assetsTab, selectLatest: target.selectLatestAsset, nonce: Date.now() })
+        if (target.refreshAssets) setAssetsTick((t) => t + 1)
+      }
+      if (target.view === "frames") {
+        if (target.shotId) setFrameFocus({ shotId: target.shotId, nonce: Date.now() })
+        if (target.refreshFrames) setFramesTick((t) => t + 1)
+      }
+    },
+  })
+  const agentReset = agent.reset
+  const storyRelRef = useRef(storyRel)
+  storyRelRef.current = storyRel
+  const rootRef = useRef<string | null>(null)
 
   const applyProject = useCallback(
     (p: ProjectInfo | null) => {
@@ -846,6 +877,7 @@ export function App() {
           onAskAgentPrompt={onAskAgentPrompt}
           storyFocus={storyFocus}
           frameFocus={frameFocus}
+          assetsFocus={assetsFocus}
           agentPrefill={agentPrefill}
           openBoard={openBoard}
           setBoard={setBoard}
@@ -867,6 +899,8 @@ export function App() {
           activeContextLabel={activeContextLabel}
           onToggleExpandAgent={toggleExpandAgent}
           onWorktreeApplied={handleWorktreeApplied}
+          followAgent={followAgent}
+          onToggleFollowAgent={() => setFollowAgent((v) => !v)}
         />
       </div>
       {showRail && (
@@ -888,6 +922,8 @@ export function App() {
             setCtx={setAgentCtx}
             storyRel={storyRel || undefined}
             activeContext={activeContext}
+            followAgent={followAgent}
+            onToggleFollowAgent={onToggleFollowAgent}
             activeContextLabel={activeContextLabel}
             prefill={agentPrefill}
             onSettings={() => setSettingsOpen(true)}

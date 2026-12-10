@@ -46,7 +46,9 @@ function isChatItemArray(raw: unknown[]): raw is ChatItem[] {
 }
 
 /** Conversation state lives in App so it survives switching views and toggling the Agent Rail. */
-export function useAgentSession() {
+export function useAgentSession(opts?: { onEvent?(event: AgentEvent): void }) {
+  const onEventRef = useRef(opts?.onEvent)
+  onEventRef.current = opts?.onEvent
   const [items, setItems] = useState<ChatItem[]>([])
   const [turnId, setTurnId] = useState<string | null>(null)
   const [chatId, setChatId] = useState<string>(() => newChatId())
@@ -112,6 +114,7 @@ export function useAgentSession() {
     const offEvent = window.river.onAgentEvent(({ turnId: t, event }) => {
       if (t !== turnRef.current) return
       const e = event as AgentEvent
+      onEventRef.current?.(e)
       switch (e.type) {
         case "session": {
           const mode = turnModeRef.current
@@ -516,6 +519,8 @@ export function AgentView(props: {
   onToggleExpand?(): void
   onCloseRail?(): void
   onWorktreeApplied?(): void
+  followAgent?: boolean
+  onToggleFollowAgent?(): void
   compact?: boolean
   active?: boolean
 }) {
@@ -533,6 +538,8 @@ export function AgentView(props: {
     onToggleExpand,
     onCloseRail,
     onWorktreeApplied,
+    followAgent = true,
+    onToggleFollowAgent,
     compact = false,
     active = true,
   } = props
@@ -683,6 +690,17 @@ export function AgentView(props: {
             )}
           </div>
           <div className="tb-spacer" />
+          {onToggleFollowAgent && (
+            <button
+              type="button"
+              className={cx("btn-tiny", followAgent && "is-on")}
+              data-action="toggle-follow-agent"
+              onClick={onToggleFollowAgent}
+              title={followAgent ? "Following agent actions across stages (click to pause)" : "Paused following agent navigation (click to follow)"}
+            >
+              Follow
+            </button>
+          )}
           <button
             type="button"
             className={cx("btn-tiny", worktreeOpen && "is-on")}
