@@ -3,6 +3,14 @@
  * change plans and engine adapters. All of these are files in the game repo, so git,
  * Claude Code and the in-app agent can read them.
  */
+import type {
+  AssetCategory,
+  AssetOutputFormat,
+  AssetSceneEffects,
+  ImageAspectRatio,
+  ImageBackground,
+  ImageSizePreset,
+} from "../assets/assets"
 
 /** One deterministic shot: a scene, a setup script that freezes it, and how many frames to save. */
 export interface ShotDef {
@@ -50,6 +58,27 @@ export interface RiverManifest {
    * may be before `lintNarrative` warns (copy-budget-exceeded). Body lengths count the longest text the prose's templates can render.
    */
   copyBudgets?: Record<string, CopyBudget>
+  /** Defaults for AI asset generation (provider, model, output folder, dimensions, style). */
+  imageGen?: ImageGenConfig
+}
+
+/** Defaults for AI image generation configured in river.json. */
+export interface ImageGenConfig {
+  provider?: string
+  model?: string
+  assetsDir?: string
+  aspectRatio?: ImageAspectRatio
+  size?: ImageSizePreset
+  background?: ImageBackground
+  format?: AssetOutputFormat
+  category?: AssetCategory
+  count?: number
+  stylePrompt?: string
+  palette?: string[]
+  outlineColor?: string
+  fontFamily?: string
+  typographyStyle?: string
+  sceneEffects?: AssetSceneEffects
 }
 
 /** Limits on the copy a passage shows, so it fits the game's text box. */

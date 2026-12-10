@@ -54,7 +54,7 @@ import {
   writeTwee3,
 } from "@river/core"
 import type { Diagnostic, EngineAdapter, Project, StateSchema, Story, StoryWorkspace, StringEntry } from "@river/core"
-import { cmdBoard, cmdCard, cmdJob, cmdMark, cmdWriteJob } from "./jobs"
+import { cmdAsset, cmdAssetJob, cmdBoard, cmdCard, cmdJob, cmdMark, cmdWriteJob } from "./jobs"
 
 export interface RunIo {
   /** Where normal output goes. Default: process.stdout. */
@@ -70,7 +70,7 @@ export interface RunIo {
 const HELP = `river <command> [dir] [options]
 
 [dir] is the game's root folder, the one that holds river.json. Give it as the argument after the command
-(after the subcommand for frames, captures, checkpoints, godot, voice, i18n, board, card, mark, job and write-job)
+(after the subcommand for frames, captures, checkpoints, godot, voice, i18n, board, card, mark, job, write-job, asset-job and asset)
 or as --root <dir>; the default is the current folder. Relative paths are read from the folder you ran river in.
 
 Story:
@@ -142,6 +142,18 @@ Storyboard (--board defaults to main):
                                            apply the chosen take to your story (and record a line in .river/voice.md)
   write-job dismiss --job <id> [--reason "..."]
                                            throw the writing job away; the reason goes into .river/voice.md
+  asset-job start --mark <id> [--board <name>] [--provider gemini] [--model <id>] [--count 1..5] [--aspect 1:1] [--size 1K] [--background transparent] [--format png|svg|webp|jpeg] [--category sprite|sprite-sheet|tileset|prop|backdrop|fx|ui] [--palette "#hex,..."] [--outline "#hex"] [--font "..."] [--lighting ...] [--shadows ...] [--reflections ...] [--surface-conform] [--target-dir <rel>]
+                                           generate AI image asset options beside a mark (baseline: Google Gemini Nano Banana 3)
+  asset-job revise --job <id> [--from-variant <a-e>] [...]
+                                           answer your reply on an asset job's mark with revised options
+  asset-job show --job <id>                status, options, dimensions and errors of an asset job
+  asset-job accept --job <id> [--variants a,c] [--out <rel>] [--overwrite]
+                                           copy kept generated assets into the project folder
+  asset-job dismiss --job <id> [--reason "..."]
+                                           throw the asset job away; the reason goes into .river/brief.md
+  asset providers                          list registered AI image providers and their capabilities
+  asset generate [dir] --prompt "..." --out <rel> [--ref <rel>]... [--provider ...] [--model ...] [--aspect ...] [--size ...] [--background ...] [--format png|svg|webp|jpeg] [--category ...] [--palette "#hex,..."] [--outline "#hex"] [--font "..."] [--lighting ...] [--shadows ...] [--reflections ...] [--surface-conform] [--no-brief] [--overwrite]
+                                           generate one image asset directly into the project folder
 
 --model takes any model id (default claude-sonnet-5-5; for example claude-opus-5-5 or claude-haiku-4-5).
 `
@@ -232,6 +244,29 @@ export async function run(argv: string[], io: RunIo = {}): Promise<number> {
         "dry-run": { type: "boolean" },
         format: { type: "string" },
         out: { type: "string" },
+        provider: { type: "string" },
+        count: { type: "string" },
+        aspect: { type: "string" },
+        size: { type: "string" },
+        background: { type: "string" },
+        "target-dir": { type: "string" },
+        "base-url": { type: "string" },
+        "api-mode": { type: "string" },
+        prompt: { type: "string" },
+        ref: { type: "string", multiple: true },
+        "no-brief": { type: "boolean" },
+        overwrite: { type: "boolean" },
+        "from-variant": { type: "string" },
+        category: { type: "string" },
+        palette: { type: "string" },
+        outline: { type: "string" },
+        font: { type: "string" },
+        typography: { type: "string" },
+        lighting: { type: "string" },
+        shadows: { type: "string" },
+        reflections: { type: "string" },
+        "surface-conform": { type: "boolean" },
+        atmosphere: { type: "string" },
         help: { type: "boolean", short: "h" },
       },
     })
@@ -405,6 +440,14 @@ export async function run(argv: string[], io: RunIo = {}): Promise<number> {
       case "write-job": {
         const [sub, dir] = upTo(rest, 2, "write-job <start|revise|show|accept|dismiss> [dir]")
         return await cmdWriteJob(sub, { ...values, root: root(dir) }, out, err)
+      }
+      case "asset-job": {
+        const [sub, dir] = upTo(rest, 2, "asset-job <start|revise|show|accept|dismiss> [dir]")
+        return await cmdAssetJob(sub, { ...values, root: root(dir) }, out, err)
+      }
+      case "asset": {
+        const [sub, dir] = upTo(rest, 2, "asset <providers|generate> [dir]")
+        return await cmdAsset(sub, { ...values, root: root(dir) }, out, err)
       }
       default:
         err.line(`river: unknown command "${cmd}"`)

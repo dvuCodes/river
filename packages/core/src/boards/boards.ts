@@ -4,6 +4,7 @@ import path from "node:path"
 import { newId } from "../review/store"
 import { IO_CONCURRENCY, mapLimit } from "../util/map-limit"
 import { conceptRenderName, jobRenderName } from "../concepts/concepts"
+import { jobAssetName } from "../assets/assets"
 import { cardHeight, markRect } from "./layout"
 import { markLockFile, withLock } from "./lock"
 import { CLAIM_STALE_MS, type Board, type Card, type Edge, type Job, type Mark, type MarkStatusChange } from "./types"
@@ -373,6 +374,9 @@ export function cardImageFile(card: Card): string | undefined {
   if (card.kind === "concept") {
     return card.pending ? `.river/jobs/${card.pending.jobId}/${jobRenderName(card.variant)}` : `concepts/${card.ref}/${conceptRenderName(card.variant)}`
   }
+  if (card.kind === "asset") {
+    return card.pending ? `.river/jobs/${card.pending.jobId}/${jobAssetName(card.variant)}` : card.ref
+  }
   return card.kind === "ref" ? card.ref : undefined
 }
 
@@ -383,6 +387,8 @@ function cardWhat(card: Card, noteMax = 400, frameFile?: string): string {
       return JSON.stringify(clipText(card.text ?? "", noteMax))
     case "concept":
       return `concepts/${card.ref}/${card.variant ? ` option ${card.variant}` : ""}  file: ${cardImageFile(card)}`
+    case "asset":
+      return `${card.pending ? `asset job ${card.pending.jobId}${card.variant ? ` option ${card.variant}` : ""}` : card.ref}  file: ${cardImageFile(card)}`
     case "frame":
       return `shot ${card.ref}${card.rev ? ` rev ${card.rev}` : ""} frame ${(card.frame ?? 0) + 1}${frameFile ? `  file: ${frameFile}` : ""}`
     case "ref":

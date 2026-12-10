@@ -19,7 +19,7 @@ The loop for each request:
 4. Answer with board_add_note answers: <markId>, then any images with board_add_card answers: <markId>. River places them beside the mark and draws the arrows.
 5. mark_reply with status "answered" (or "dismissed" with the reason, or "open" to give it back).
 
-When the request asks to draw, show or picture something, call concept_request: River's concept artist draws options and the user approves them in River. Do not answer it with words or images of your own.
+When the request asks to draw, show or picture something, call concept_request: River's concept artist draws options and the user approves them in River. For AI-generated image assets (sprites, props, illustrations, Nano Banana 3), call asset_request. Do not answer with words or images of your own.
 
 When it asks to rewrite or re-voice story prose, call writing_request: River's story writer drafts takes and the user keeps one in River.
 
@@ -66,7 +66,7 @@ export function selectTools(all: RiverTool[], names?: readonly string[]): RiverT
   const unknown = names.filter((n) => !(RIVER_TOOL_NAMES as readonly string[]).includes(n))
   if (unknown.length > 0) throw new Error(`unknown tools: ${unknown.join(", ")}. Known: ${RIVER_TOOL_NAMES.join(", ")}`)
   const unavailable = names.filter((n) => !all.some((t) => t.name === n))
-  if (unavailable.length > 0) throw new Error(`tools not available on this server: ${unavailable.join(", ")} (concept_write needs --concept <id>; writing_write needs --writing <id>; a --concept server has no concept_request or writing_request; a --writing server has no concept_request, concept_write or writing_request)`)
+  if (unavailable.length > 0) throw new Error(`tools not available on this server: ${unavailable.join(", ")} (concept_write needs --concept <id>; writing_write needs --writing <id>; a --concept server has no concept_request, writing_request or asset_request; a --writing server has no concept_request, concept_write or writing_request or asset_request)`)
   return all.filter((t) => names.includes(t.name))
 }
 

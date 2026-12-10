@@ -1,13 +1,19 @@
 import { existsSync } from "node:fs"
 import path from "node:path"
 import {
+  ASSET_CATEGORIES,
+  ASSET_OUTPUT_FORMATS,
+  ASSET_VARIANTS,
   BOARD_GAP,
   cardHeight,
   DEFAULT_BOARD,
   ensureBoard,
   formatBoard,
   frameCardFiles,
+  IMAGE_ASPECT_RATIOS,
+  IMAGE_BACKGROUNDS,
   IMAGE_CARD_W,
+  IMAGE_SIZES,
   jobKind,
   jobRenderName,
   listBoards,
@@ -15,6 +21,7 @@ import {
   loadJob,
   loadProject,
   loadStory,
+  normalizeHexColor,
   normalizeRel,
   NOTE_CARD_W,
   occupiedRects,
@@ -24,12 +31,23 @@ import {
   safePath,
   saveCard,
   saveMark,
+  SCENE_LIGHTING_MODES,
+  SCENE_REFLECTION_MODES,
+  SCENE_SHADOW_MODES,
+  type AssetCategory,
+  type AssetOutputFormat,
   type Board,
   type Card,
+  type ImageAspectRatio,
+  type ImageBackground,
+  type ImageSizePreset,
   type Job,
   type MarkStatusChange,
+  type SceneLightingMode,
+  type SceneReflectionMode,
+  type SceneShadowMode,
 } from "@river/core"
-import type { AgentBackend, AgentEvent, AgentModel, WritingTakeView } from "@river/agent"
+import type { AgentBackend, AgentEvent, AgentModel, AssetJobSettings, GeminiApiMode, WritingTakeView } from "@river/agent"
 
 interface Out {
   line(s?: string): void
@@ -83,6 +101,65 @@ export interface WriteJobArgs {
   "self-check-model"?: string | undefined
 }
 
+export interface AssetJobArgs {
+  root: string
+  board?: string | undefined
+  mark?: string | undefined
+  job?: string | undefined
+  by?: string | undefined
+  provider?: string | undefined
+  model?: string | undefined
+  count?: string | undefined
+  aspect?: string | undefined
+  size?: string | undefined
+  background?: string | undefined
+  format?: string | undefined
+  category?: string | undefined
+  palette?: string | undefined
+  outline?: string | undefined
+  font?: string | undefined
+  typography?: string | undefined
+  lighting?: string | undefined
+  shadows?: string | undefined
+  reflections?: string | undefined
+  "surface-conform"?: boolean | undefined
+  atmosphere?: string | undefined
+  "target-dir"?: string | undefined
+  "base-url"?: string | undefined
+  "api-mode"?: string | undefined
+  "from-variant"?: string | undefined
+  variants?: string | undefined
+  out?: string | undefined
+  overwrite?: boolean | undefined
+  reason?: string | undefined
+}
+
+export interface AssetArgs {
+  root: string
+  prompt?: string | undefined
+  out?: string | undefined
+  ref?: string[] | undefined
+  provider?: string | undefined
+  model?: string | undefined
+  aspect?: string | undefined
+  size?: string | undefined
+  background?: string | undefined
+  format?: string | undefined
+  category?: string | undefined
+  palette?: string | undefined
+  outline?: string | undefined
+  font?: string | undefined
+  typography?: string | undefined
+  lighting?: string | undefined
+  shadows?: string | undefined
+  reflections?: string | undefined
+  "surface-conform"?: boolean | undefined
+  atmosphere?: string | undefined
+  "base-url"?: string | undefined
+  "api-mode"?: string | undefined
+  "no-brief"?: boolean | undefined
+  overwrite?: boolean | undefined
+}
 const BACKENDS: readonly AgentBackend[] = ["claude-code", "api-key"]
 const DEFAULT_JOB_MODEL = "claude-sonnet-5-5"
 const MODEL_HINT = "a model id: letters, digits and . _ : - only, starting with a letter or digit (for example claude-sonnet-5-5, claude-opus-5-5, claude-haiku-4-5)"
@@ -147,7 +224,8 @@ export async function cmdMark(
     out.line(`${mark.id}  ${mark.status}  ${mark.thread.length} messages${mark.jobId ? `  job ${mark.jobId}` : ""}`)
     if (mark.jobId && ["answered", "accepted", "open"].includes(mark.status)) {
       const linked = await loadJob(root, mark.jobId).catch(() => undefined)
-      const revCmd = linked && jobKind(linked) === "writing" ? "write-job" : "job"
+      const kind = linked ? jobKind(linked) : "concept"
+      const revCmd = kind === "writing" ? "write-job" : kind === "asset" ? "asset-job" : "job"
       out.line(`next: river ${revCmd} revise --root ${root} --job ${mark.jobId}`)
     }
     return 0
@@ -189,10 +267,14 @@ export function terminalText(text: string): string {
 /** Every line goes through terminalText: the job file and the text in it may be the agent's. */
 function printJob(root: string, job: Job, sink: Out): void {
   const out = { line: (s: string) => sink.line(terminalText(s)) }
-  const isWriting = jobKind(job) === "writing"
-  out.line(`job ${job.id}  ${job.status}${isWriting ? "  (writing)" : ""}`)
-  if (isWriting) {
+  const kind = jobKind(job)
+  out.line(`job ${job.id}  ${job.status}${kind === "concept" ? "" : `  (${kind})`}`)
+  if (kind === "writing") {
     out.line(`  mark ${job.markId} on board ${job.board}${job.storyFile ? `, story ${job.storyFile}` : ""}${job.parentJobId ? `, revises ${job.parentJobId}` : ""}`)
+  } else if (kind === "asset") {
+    const spec = job.assetSpec
+    const details = spec ? `${spec.provider}/${spec.model} ${spec.aspectRatio} ${spec.size} ${spec.background}` : job.model
+    out.line(`  mark ${job.markId} on board ${job.board}, ${details}${job.parentJobId ? `, revises ${job.parentJobId}` : ""}`)
   } else {
     out.line(`  mark ${job.markId} on board ${job.board}, concept concepts/${job.conceptId}/${job.parentJobId ? `, revises ${job.parentJobId}` : ""}`)
   }
@@ -210,6 +292,15 @@ function printJob(root: string, job: Job, sink: Out): void {
     const lint = `${plural(t.lintErrors ?? 0, "error")}, ${plural(t.lintWarnings ?? 0, "warning")}`
     out.line(`  take ${t.variant.toUpperCase()}${caption}  ${t.file}  ${lint}${t.accepted ? "  accepted" : ""}`)
     if (t.summary) out.line(`    summary: ${indent(t.summary, "             ")}`)
+  }
+  for (const a of job.assets ?? []) {
+    const dims = a.width && a.height ? `  ${a.width}x${a.height}` : ""
+    const status = !a.render ? "" : a.render.ok ? "  ok" : `  failed: ${a.render.error}`
+    const caption = a.caption ? ` "${a.caption}"` : ""
+    out.line(`  option ${a.variant.toUpperCase()}${caption}  ${a.file}${dims}${status}${a.accepted ? `  accepted -> ${a.acceptedPath ?? ""}` : ""}`)
+    const pending = path.join(root, ".river", "jobs", job.id, a.file)
+    if (existsSync(pending)) out.line(`    file: ${pending}`)
+    else if (a.acceptedPath) out.line(`    saved: ${a.acceptedPath}`)
   }
 }
 
@@ -526,7 +617,7 @@ export async function cmdCard(sub: string | undefined, a: CardArgs, out: Out, er
     card = { kind: "note", ref: "", text: a.note, w: NOTE_CARD_W }
   } else {
     const rel = normalizeRel(a.image!)
-    if (!rel || !/\.(png|jpe?g|webp|gif)$/i.test(rel) || !existsSync(safePath(project, rel))) return (err.line(`river card add: ${a.image} is not an image file under the project`), 1)
+    if (!rel || !/\.(png|jpe?g|webp|gif|svg)$/i.test(rel) || !existsSync(safePath(project, rel))) return (err.line(`river card add: ${a.image} is not an image file under the project`), 1)
     if (!a.licence?.trim()) return (err.line('river card add: an image card needs --licence, such as "own work" or "CC BY 4.0"'), 2)
     card = { kind: "ref", ref: rel, w: IMAGE_CARD_W, source: { licence: a.licence.trim() } }
   }
@@ -543,4 +634,255 @@ export async function cmdCard(sub: string | undefined, a: CardArgs, out: Out, er
   const saved = await saveCard(root, a.board, { ...card, ...spot!, madeBy: "you" })
   out.line(saved.id)
   return 0
+}
+
+function parseAssetOptions(
+  a: {
+    provider?: string | undefined
+    model?: string | undefined
+    count?: string | undefined
+    aspect?: string | undefined
+    size?: string | undefined
+    background?: string | undefined
+    format?: string | undefined
+    category?: string | undefined
+    palette?: string | undefined
+    outline?: string | undefined
+    font?: string | undefined
+    typography?: string | undefined
+    lighting?: string | undefined
+    shadows?: string | undefined
+    reflections?: string | undefined
+    "surface-conform"?: boolean | undefined
+    atmosphere?: string | undefined
+    "target-dir"?: string | undefined
+    "base-url"?: string | undefined
+    "api-mode"?: string | undefined
+  },
+  agent: typeof import("@river/agent"),
+): AssetJobSettings | string {
+  const settings: AssetJobSettings = {}
+  if (a.provider !== undefined) {
+    try {
+      settings.provider = agent.getImageProvider(a.provider).id
+    } catch (e) {
+      return (e as Error).message
+    }
+  }
+  if (a.model !== undefined) {
+    if (!agent.isValidModel(a.model)) return `--model is ${MODEL_HINT}`
+    settings.model = a.model
+  }
+  if (a.count !== undefined) {
+    const n = Number(a.count)
+    if (!/^\d+$/.test(a.count) || !Number.isInteger(n) || n < 1 || n > ASSET_VARIANTS.length) {
+      return `--count must be 1 to ${ASSET_VARIANTS.length}`
+    }
+    settings.count = n
+  }
+  if (a.aspect !== undefined) {
+    if (!IMAGE_ASPECT_RATIOS.includes(a.aspect as ImageAspectRatio)) {
+      return `--aspect must be one of ${IMAGE_ASPECT_RATIOS.join(", ")}`
+    }
+    settings.aspectRatio = a.aspect as ImageAspectRatio
+  }
+  if (a.size !== undefined) {
+    if (!IMAGE_SIZES.includes(a.size as ImageSizePreset)) {
+      return `--size must be one of ${IMAGE_SIZES.join(", ")}`
+    }
+    settings.size = a.size as ImageSizePreset
+  }
+  if (a.background !== undefined) {
+    if (!IMAGE_BACKGROUNDS.includes(a.background as ImageBackground)) {
+      return `--background must be one of ${IMAGE_BACKGROUNDS.join(", ")}`
+    }
+    settings.background = a.background as ImageBackground
+  }
+  if (a.format !== undefined) {
+    if (!ASSET_OUTPUT_FORMATS.includes(a.format as AssetOutputFormat)) {
+      return `--format must be one of ${ASSET_OUTPUT_FORMATS.join(", ")}`
+    }
+    settings.format = a.format as AssetOutputFormat
+    if (a.format === "svg") settings.svgLayers = true
+  }
+  if (a.category !== undefined) {
+    if (!ASSET_CATEGORIES.includes(a.category as AssetCategory)) {
+      return `--category must be one of ${ASSET_CATEGORIES.join(", ")}`
+    }
+    settings.category = a.category as AssetCategory
+  }
+  const colorFont: NonNullable<AssetJobSettings["colorFont"]> = {}
+  if (a.palette !== undefined) {
+    const parts = a.palette.split(",").map((s) => s.trim()).filter(Boolean)
+    const normalized: string[] = []
+    for (const p of parts) {
+      const h = normalizeHexColor(p)
+      if (!h) return `--palette entry ${JSON.stringify(p)} must be a HEX color like #00f5d4`
+      normalized.push(h)
+    }
+    if (normalized.length > 0) colorFont.palette = normalized
+  }
+  if (a.outline !== undefined) {
+    const h = normalizeHexColor(a.outline)
+    if (!h) return `--outline must be a HEX color like #121622`
+    colorFont.outlineColor = h
+  }
+  if (a.font?.trim()) colorFont.fontFamily = a.font.trim()
+  if (a.typography?.trim()) colorFont.typographyStyle = a.typography.trim()
+  if (Object.keys(colorFont).length > 0) settings.colorFont = colorFont
+
+  const sceneEffects: NonNullable<AssetJobSettings["sceneEffects"]> = {}
+  if (a.lighting !== undefined) {
+    if (!SCENE_LIGHTING_MODES.includes(a.lighting as SceneLightingMode)) {
+      return `--lighting must be one of ${SCENE_LIGHTING_MODES.join(", ")}`
+    }
+    sceneEffects.lighting = a.lighting as SceneLightingMode
+  }
+  if (a.shadows !== undefined) {
+    if (!SCENE_SHADOW_MODES.includes(a.shadows as SceneShadowMode)) {
+      return `--shadows must be one of ${SCENE_SHADOW_MODES.join(", ")}`
+    }
+    sceneEffects.shadows = a.shadows as SceneShadowMode
+  }
+  if (a.reflections !== undefined) {
+    if (!SCENE_REFLECTION_MODES.includes(a.reflections as SceneReflectionMode)) {
+      return `--reflections must be one of ${SCENE_REFLECTION_MODES.join(", ")}`
+    }
+    sceneEffects.reflections = a.reflections as SceneReflectionMode
+  }
+  if (a["surface-conform"]) sceneEffects.surfaceConformance = true
+  if (a.atmosphere?.trim()) sceneEffects.atmosphere = a.atmosphere.trim()
+  if (Object.keys(sceneEffects).length > 0) settings.sceneEffects = sceneEffects
+
+  if (a["target-dir"] !== undefined) settings.targetDir = a["target-dir"]
+  if (a["base-url"] !== undefined) settings.baseUrl = a["base-url"]
+  if (a["api-mode"] !== undefined) {
+    if (a["api-mode"] !== "interactions" && a["api-mode"] !== "generateContent") {
+      return '--api-mode must be "interactions" or "generateContent"'
+    }
+    settings.apiMode = a["api-mode"] as GeminiApiMode
+  }
+  return settings
+}
+
+/** `river asset-job start|revise|show|accept|dismiss`. */
+export async function cmdAssetJob(sub: string | undefined, a: AssetJobArgs, out: Out, err: Out): Promise<number> {
+  const usage = (msg: string) => {
+    err.line(`river asset-job: ${msg}`)
+    return 2
+  }
+  if (!sub || !["start", "revise", "show", "accept", "dismiss"].includes(sub)) {
+    return usage("use start, revise, show, accept or dismiss")
+  }
+  if (sub === "start" && !a.mark) return usage("start needs --mark <id>")
+  if (sub !== "start" && !a.job) return usage(`${sub} needs --job <id>`)
+  if (sub === "revise" && a["from-variant"] !== undefined && !/^[a-eA-E]$/.test(a["from-variant"].trim())) {
+    return usage(`--from-variant is one of a, b, c, d, e; got ${JSON.stringify(a["from-variant"])}`)
+  }
+
+  const root = (await loadProject(a.root)).root
+  const agent = await import("@river/agent")
+  const afterTurn = (job: Job) => {
+    printJob(root, job, out)
+    const firstOk = job.assets?.find((item) => item.render?.ok)
+    if (job.status === "answered" && firstOk) {
+      out.line(`next: river asset-job accept --root ${root} --job ${job.id} --variants ${firstOk.variant}`)
+    }
+    return job.status === "answered" ? 0 : 1
+  }
+
+  switch (sub) {
+    case "start": {
+      const s = parseAssetOptions(a, agent)
+      if (typeof s === "string") return usage(s)
+      const job = await agent.startAssetJob({
+        workspaceRoot: root,
+        board: a.board ?? DEFAULT_BOARD,
+        markId: a.mark!,
+        ...(a.job ? { jobId: a.job } : {}),
+        ...(a.by ? { by: a.by } : {}),
+        ...s,
+      })
+      return afterTurn(job)
+    }
+    case "revise": {
+      const s = parseAssetOptions(a, agent)
+      if (typeof s === "string") return usage(s)
+      const job = await agent.reviseAssetJob(root, a.job!, {
+        ...s,
+        ...(a["from-variant"] ? { fromVariant: a["from-variant"].trim().toLowerCase() } : {}),
+      })
+      return afterTurn(job)
+    }
+    case "show": {
+      const job = await loadJob(root, a.job!)
+      if (jobKind(job) !== "asset") {
+        err.line(`river asset-job: job ${a.job} is not an asset job; inspect it with \`river job show --job ${a.job}\``)
+        return 1
+      }
+      printJob(root, job, out)
+      const firstOk = job.assets?.find((item) => item.render?.ok)
+      if (job.status === "answered" && firstOk) {
+        out.line(`next: river asset-job accept --root ${root} --job ${job.id} --variants ${firstOk.variant}`)
+      }
+      return 0
+    }
+    case "accept": {
+      const variants = a.variants?.split(",").map((v) => v.trim()).filter(Boolean)
+      const job = await agent.acceptAssetJob(root, a.job!, {
+        ...(variants ? { variants } : {}),
+        ...(a.out ? { outFile: a.out } : {}),
+        ...(a.overwrite ? { overwrite: true } : {}),
+      })
+      printJob(root, job, out)
+      return job.status === "accepted" ? 0 : 1
+    }
+    case "dismiss": {
+      printJob(root, await agent.dismissAssetJob(root, a.job!, a.reason), out)
+      return 0
+    }
+    default:
+      return usage("use start, revise, show, accept or dismiss")
+  }
+}
+
+/** `river asset providers|generate`. */
+export async function cmdAsset(sub: string | undefined, a: AssetArgs, out: Out, err: Out): Promise<number> {
+  const usage = (msg: string) => {
+    err.line(`river asset: ${msg}`)
+    return 2
+  }
+  const agent = await import("@river/agent")
+  if (sub === "providers") {
+    for (const p of agent.listImageProviders()) {
+      out.line(`${p.id}  ${p.label}`)
+      out.line(`  default model: ${p.defaultModel}`)
+      out.line(`  models: ${p.knownModels.join(", ")}`)
+      out.line(`  env keys: ${p.envKeys.join(", ")}`)
+      out.line(
+        `  capabilities: transparent=${p.capabilities.transparentBackground}, svg-layers=${p.capabilities.svgLayers}, color-font=${p.capabilities.colorFontControl}, scene-effects=${p.capabilities.adaptiveSceneEffects}, refs=${p.capabilities.referenceImages} (max ${p.capabilities.maxReferenceImages}), multi-turn=${p.capabilities.multiTurnRevision}`,
+      )
+      out.line(`  sizes: ${p.capabilities.supportedSizes.join(", ")}  ratios: ${p.capabilities.supportedAspectRatios.join(", ")}`)
+    }
+    return 0
+  }
+  if (sub === "generate") {
+    if (!a.prompt?.trim()) return usage('generate needs --prompt "..."')
+    if (!a.out?.trim()) return usage("generate needs --out <relPath>")
+    const s = parseAssetOptions(a, agent)
+    if (typeof s === "string") return usage(s)
+    const root = (await loadProject(a.root)).root
+    const res = await agent.generateProjectAsset({
+      workspaceRoot: root,
+      prompt: a.prompt,
+      outFile: a.out,
+      ...(a.ref?.length ? { references: a.ref } : {}),
+      ...(a["no-brief"] ? { useBrief: false } : {}),
+      ...(a.overwrite ? { overwrite: true } : {}),
+      ...s,
+    })
+    out.line(`wrote ${res.file} (${res.width}x${res.height}, ${res.mimeType}, ${res.provider}/${res.model})`)
+    return 0
+  }
+  return usage("use providers or generate")
 }

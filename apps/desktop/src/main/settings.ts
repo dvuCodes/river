@@ -1,9 +1,10 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { app, safeStorage } from "electron"
-import type { AgentBackend, AgentModel } from "@river/agent"
+import type { AgentBackend, AgentModel, GeminiApiMode, ImageProviderInfo } from "@river/agent"
+import { applyImageGenPrefsPatch, type StoredImageGenPrefs } from "./imageGenPrefs"
 import { parseModel, parseSelfCheckModel, storedModel, storedSelfCheckModel } from "./modelPrefs"
-import { CANVAS_THEMES, type CanvasTheme } from "../shared/api"
+import { CANVAS_THEMES, type CanvasTheme, type ImageGenDefaults, type ImageGenPrefsInput } from "../shared/api"
 
 /**
  * Stored in app userData. The API key is kept only as safeStorage ciphertext (base64).
@@ -23,6 +24,13 @@ interface Settings {
   selfCheck?: boolean
   /** Project root -> the board last open in it. */
   lastBoards?: Record<string, string>
+  /** Encrypted image-provider API keys keyed by provider id (safeStorage ciphertext, base64). */
+  imageApiKeysEnc?: Record<string, string>
+  imageProvider?: string
+  imageModel?: string
+  imageBaseUrl?: string
+  imageApiMode?: GeminiApiMode
+  imageDefaults?: Partial<ImageGenDefaults>
 }
 
 const file = () => join(app.getPath("userData"), "river-settings.json")
@@ -154,5 +162,81 @@ export async function setApiKey(key: string): Promise<void> {
 export function clearApiKey(): void {
   const s = read()
   delete s.apiKeyEnc
+  write(s)
+}
+
+const PROVIDER_KEY_ID = /^[a-z0-9_-]{1,40}$/
+
+function checkProviderId(provider: string): string {
+  const id = provider.trim().toLowerCase()
+  if (!PROVIDER_KEY_ID.test(id)) throw new Error(`Unknown provider ${JSON.stringify(provider)}`)
+  return id
+}
+
+export function getImageGenPrefs(): StoredImageGenPrefs {
+  const s = read()
+  return {
+    ...(s.imageProvider ? { provider: s.imageProvider } : {}),
+    ...(s.imageModel ? { model: s.imageModel } : {}),
+    ...(s.imageBaseUrl ? { baseUrl: s.imageBaseUrl } : {}),
+    ...(s.imageApiMode ? { apiMode: s.imageApiMode } : {}),
+    ...(s.imageDefaults ? { defaults: s.imageDefaults } : {}),
+  }
+}
+
+export function setImageGenPrefs(patch: ImageGenPrefsInput, providers: readonly ImageProviderInfo[]): void {
+  const s = read()
+  const next = applyImageGenPrefsPatch(getImageGenPrefs(), patch, providers)
+  if (next.provider) s.imageProvider = next.provider
+  else delete s.imageProvider
+  if (next.model) s.imageModel = next.model
+  else delete s.imageModel
+  if (next.baseUrl) s.imageBaseUrl = next.baseUrl
+  else delete s.imageBaseUrl
+  if (next.apiMode) s.imageApiMode = next.apiMode
+  else delete s.imageApiMode
+  if (next.defaults && Object.keys(next.defaults).length > 0) s.imageDefaults = next.defaults
+  else delete s.imageDefaults
+  write(s)
+}
+
+export function hasImageApiKey(provider: string): boolean {
+  const id = checkProviderId(provider)
+  return Boolean(read().imageApiKeysEnc?.[id])
+}
+
+export async function getImageApiKey(provider: string): Promise<string | undefined> {
+  const id = checkProviderId(provider)
+  const enc = read().imageApiKeysEnc?.[id]
+  if (!enc || !(await safeStorage.isAsyncEncryptionAvailable())) return undefined
+  try {
+    const { result, shouldReEncrypt } = await safeStorage.decryptStringAsync(Buffer.from(enc, "base64"))
+    if (shouldReEncrypt) await setImageApiKey(id, result)
+    return result
+  } catch {
+    return undefined
+  }
+}
+
+export async function setImageApiKey(provider: string, key: string): Promise<void> {
+  const id = checkProviderId(provider)
+  if (!(await safeStorage.isAsyncEncryptionAvailable())) {
+    throw new Error("Secure storage is not available on this system, so the key was not saved.")
+  }
+  const trimmed = key.trim()
+  if (!trimmed) throw new Error("The key is empty.")
+  const enc = await safeStorage.encryptStringAsync(trimmed)
+  const s = read()
+  write({ ...s, imageApiKeysEnc: { ...s.imageApiKeysEnc, [id]: enc.toString("base64") } })
+}
+
+export function clearImageApiKey(provider: string): void {
+  const id = checkProviderId(provider)
+  const s = read()
+  if (!s.imageApiKeysEnc?.[id]) return
+  const rest = { ...s.imageApiKeysEnc }
+  delete rest[id]
+  if (Object.keys(rest).length > 0) s.imageApiKeysEnc = rest
+  else delete s.imageApiKeysEnc
   write(s)
 }

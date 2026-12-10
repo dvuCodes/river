@@ -1,7 +1,14 @@
 import { useReactFlow, useViewport, useViewportStore } from "@xyflow/react"
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react"
-import type { Mark, MarkStatus } from "@river/core"
-import type { CanvasTheme } from "../../../shared/api"
+import type { ImageAspectRatio, ImageBackground, ImageSizePreset, Mark, MarkStatus } from "@river/core"
+import {
+  type AssetJobOptions,
+  type CanvasTheme,
+  IMAGE_ASPECT_RATIOS,
+  IMAGE_BACKGROUNDS,
+  IMAGE_SIZES,
+  type ImageGenStatus,
+} from "../../../shared/api"
 import { cx, errorText, liveClaim, shortTime } from "../util"
 import type { Pt } from "./geometry"
 import { ME } from "./nodes"
@@ -511,7 +518,7 @@ export function TextPanel(props: { title: string; sub: string; load(): Promise<s
  * Dismiss a whole answer; the reason, when given, joins the project brief so later answers avoid it (for a writing
  * job, .river/voice.md under "Lines we cut").
  */
-export function DismissDialog(props: { writing?: boolean; onDismiss(reason: string): Promise<void>; onCancel(): void }) {
+export function DismissDialog(props: { kind?: JobKindName; onDismiss(reason: string): Promise<void>; onCancel(): void }) {
   const [reason, setReason] = useState("")
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -533,13 +540,21 @@ export function DismissDialog(props: { writing?: boolean; onDismiss(reason: stri
         </header>
         <label className="field">
           <span>
-            {props.writing
+            {props.kind === "writing"
               ? "Why not? Optional; it goes into the voice notes (.river/voice.md), so later takes avoid it."
-              : "Why not? Optional; it goes into the project brief, so later answers avoid it."}
+              : props.kind === "asset"
+                ? "Why not? Optional; it records why these generated asset options did not fit."
+                : "Why not? Optional; it goes into the project brief, so later answers avoid it."}
           </span>
           <input
             value={reason}
-            placeholder={props.writing ? "too wordy, she would never say that, the joke lands flat…" : "too dark, wrong era, the dog is missing…"}
+            placeholder={
+              props.kind === "writing"
+                ? "too wordy, she would never say that, the joke lands flat…"
+                : props.kind === "asset"
+                  ? "wrong palette, background should be simpler, pose is stiff…"
+                  : "too dark, wrong era, the dog is missing…"
+            }
             autoFocus
             onChange={(e) => setReason(e.target.value)}
           />
@@ -605,7 +620,7 @@ const STATUS_LABEL: Record<MarkStatus, string> = {
   dismissed: "dismissed",
 }
 
-export type JobKindName = "concept" | "writing"
+export type JobKindName = "concept" | "writing" | "asset"
 
 export function MarkPanel(props: {
   mark: Mark
@@ -613,10 +628,13 @@ export function MarkPanel(props: {
   cardTitle(id: string): string
   /** The mark is on a passage card: asking the story writer is the likely request. */
   onPassage: boolean
+  imageStatus: ImageGenStatus | null
+  onOpenSettings(): void
   onAsk(): Promise<void>
   onAskWriter(): Promise<void>
+  onAskAsset(opts?: AssetJobOptions): Promise<void>
   onReply(text: string): Promise<void>
-  /** Revise the mark's latest answer; a writing job and a concept job are revised by different calls. */
+  /** Revise the mark's latest answer; each job kind is revised by its own call. */
   onRevise(jobId: string, kind: JobKindName): Promise<void>
   /** Close a mark that follows no job: dismissed (the text says why) or accepted as resolved. */
   onSettle(status: "dismissed" | "accepted", text: string): Promise<void>
@@ -652,7 +670,7 @@ export function MarkPanel(props: {
         (d) => {
           if (!live) return
           setRevisable(d.revisable)
-          setJobKind(d.job.kind === "writing" ? "writing" : "concept")
+          setJobKind(d.job.kind === "writing" ? "writing" : d.job.kind === "asset" ? "asset" : "concept")
         },
         () => live && setRevisable(false),
       )
@@ -668,6 +686,13 @@ export function MarkPanel(props: {
       .then(() => setReply(""))
       .finally(() => setSending(false))
   }
+  const [assetOptsOpen, setAssetOptsOpen] = useState(false)
+  const [assetAspect, setAssetAspect] = useState<ImageAspectRatio | undefined>(undefined)
+  const [assetSize, setAssetSize] = useState<ImageSizePreset | undefined>(undefined)
+  const [assetBg, setAssetBg] = useState<ImageBackground | undefined>(undefined)
+  const [assetCount, setAssetCount] = useState<number | undefined>(undefined)
+  const defs = props.imageStatus?.defaults
+  const missingKey = props.imageStatus !== null && !props.imageStatus.hasKey
   return (
     <aside className="mark-panel" onPointerDown={(e) => e.stopPropagation()}>
       <header className="mark-panel-head">
@@ -713,7 +738,19 @@ export function MarkPanel(props: {
         (() => {
           const ask = (kind: JobKindName) => {
             setAsking(kind)
-            void (kind === "writing" ? props.onAskWriter() : props.onAsk()).finally(() => setAsking(null))
+            const opts: AssetJobOptions = {
+              ...(assetAspect ? { aspectRatio: assetAspect } : {}),
+              ...(assetSize ? { size: assetSize } : {}),
+              ...(assetBg ? { background: assetBg } : {}),
+              ...(assetCount !== undefined ? { count: assetCount } : {}),
+            }
+            const req =
+              kind === "writing"
+                ? props.onAskWriter()
+                : kind === "asset"
+                  ? props.onAskAsset(opts)
+                  : props.onAsk()
+            void req.finally(() => setAsking(null))
           }
           const concept = (
             <button key="concept" className={cx("btn mark-ask", !props.onPassage && "btn-primary")} data-action="ask-concept" disabled={asking !== null} onClick={() => ask("concept")}>
@@ -732,15 +769,95 @@ export function MarkPanel(props: {
               {asking === "writing" ? "Starting…" : "✦ Ask story writer"}
             </button>
           )
+          const asset = (
+            <button
+              key="asset"
+              type="button"
+              className="btn mark-ask"
+              data-action="ask-asset"
+              disabled={asking !== null || missingKey}
+              title={
+                missingKey
+                  ? "Configure an image API key in Settings first"
+                  : `Generate image assets with ${props.imageStatus?.model ?? "Nano Banana 3"}`
+              }
+              onClick={() => ask("asset")}
+            >
+              {asking === "asset" ? "Starting…" : "✦ Generate asset"}
+            </button>
+          )
           // The primary request goes first.
-          return <div className="mark-asks">{props.onPassage ? [writer, concept] : [concept, writer]}</div>
+          return (
+            <div className="mark-asks-wrap">
+              <div className="mark-asks">{props.onPassage ? [writer, concept, asset] : [concept, writer, asset]}</div>
+              <div className="mark-asset-meta">
+                {missingKey ? (
+                  <button type="button" className="btn-link" onClick={props.onOpenSettings}>
+                    Set {props.imageStatus?.providers.find((p) => p.id === props.imageStatus?.provider)?.label ?? "image"} API key in Settings
+                  </button>
+                ) : (
+                  <button type="button" className="btn-link" onClick={() => setAssetOptsOpen((v) => !v)}>
+                    {assetOptsOpen
+                      ? "Hide asset options"
+                      : `Asset options (${assetAspect ?? defs?.aspectRatio ?? "1:1"} · ${assetSize ?? defs?.size ?? "1K"} · ${assetBg ?? defs?.background ?? "transparent"} · ×${assetCount ?? defs?.count ?? 3})`}
+                  </button>
+                )}
+              </div>
+              {assetOptsOpen && !missingKey && (
+                <div className="asset-opts">
+                  <label>
+                    <span>Aspect</span>
+                    <select value={assetAspect ?? defs?.aspectRatio ?? "1:1"} onChange={(e) => setAssetAspect(e.target.value as ImageAspectRatio)}>
+                      {IMAGE_ASPECT_RATIOS.map((ar) => (
+                        <option key={ar} value={ar}>
+                          {ar}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    <span>Size</span>
+                    <select value={assetSize ?? defs?.size ?? "1K"} onChange={(e) => setAssetSize(e.target.value as ImageSizePreset)}>
+                      {IMAGE_SIZES.map((sz) => (
+                        <option key={sz} value={sz}>
+                          {sz}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    <span>Bg</span>
+                    <select value={assetBg ?? defs?.background ?? "transparent"} onChange={(e) => setAssetBg(e.target.value as ImageBackground)}>
+                      {IMAGE_BACKGROUNDS.map((bg) => (
+                        <option key={bg} value={bg}>
+                          {bg}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    <span>Options</span>
+                    <select value={String(assetCount ?? defs?.count ?? 3)} onChange={(e) => setAssetCount(Number(e.target.value))}>
+                      {[1, 2, 3, 4, 5].map((n) => (
+                        <option key={n} value={n}>
+                          {n}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+              )}
+            </div>
+          )
         })()}
       {m.status === "working" && !claim && (
         <p className="mark-working">
           {m.jobId
             ? jobKind === "writing"
               ? "✦ The story writer is on it. Its note beside the mark shows each step."
-              : "✦ The concept artist is on it. Its card beside the mark shows each step."
+              : jobKind === "asset"
+                ? "✦ Generating image asset options. Progress shows on the cards beside the mark."
+                : "✦ The concept artist is on it. Its card beside the mark shows each step."
             : `✦ ${m.claimedBy ?? "An agent"} took this ${m.claimedAt ? shortTime(m.claimedAt) : ""} and has gone quiet; another agent may take it over.`}
         </p>
       )}

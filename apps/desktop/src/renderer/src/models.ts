@@ -5,6 +5,9 @@ const MODEL_LABEL: Record<string, string> = {
   "claude-opus-5-5": "Opus 5.5",
   "claude-sonnet-5-5": "Sonnet 5.5",
   "claude-haiku-4-5": "Haiku 4.5",
+  "gemini-nano-banana-3": "Nano Banana 3",
+  "gemini-3-pro-image-preview": "Nano Banana Pro",
+  "gemini-2.5-flash-image": "Gemini 2.5 Flash Image",
 }
 
 export function modelLabel(id: AgentModel): string {

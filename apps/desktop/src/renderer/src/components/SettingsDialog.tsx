@@ -1,9 +1,10 @@
 import { type KeyboardEvent, useEffect, useRef, useState } from "react"
 import type { AgentBackend } from "@river/agent"
-import type { AgentStatus } from "../../../shared/api"
+import type { AgentStatus, ImageGenStatus } from "../../../shared/api"
 import { modelLabel } from "../models"
 import { errorText } from "../util"
 import { BACKEND_LABEL, claudeCodeLine } from "../views/AgentView"
+import { ImageGenSettingsSection } from "./ImageGenSettingsSection"
 
 const SETUP_URL = "https://code.claude.com/docs/en/setup"
 const CUSTOM = "__custom__"
@@ -16,8 +17,14 @@ const blurOnEnter = (e: KeyboardEvent<HTMLInputElement>) => {
   }
 }
 
-export function SettingsDialog(props: { status: AgentStatus | null; onStatus(s: AgentStatus): void; onClose(): void }) {
-  const { status, onStatus, onClose } = props
+export function SettingsDialog(props: {
+  status: AgentStatus | null
+  onStatus(s: AgentStatus): void
+  imageStatus: ImageGenStatus | null
+  onImageStatus(s: ImageGenStatus): void
+  onClose(): void
+}) {
+  const { status, onStatus, imageStatus, onImageStatus, onClose } = props
   const [key, setKey] = useState("")
   const [claudePath, setClaudePath] = useState(status?.claudePath ?? "")
   const [err, setErr] = useState<string | null>(null)
@@ -220,6 +227,7 @@ export function SettingsDialog(props: { status: AgentStatus | null; onStatus(s: 
         </p>
         {err && <p className="err-note">{err}</p>}
         {note && <p className="ok-note">{note}</p>}
+        <ImageGenSettingsSection status={imageStatus} onStatus={onImageStatus} />
         <footer className="dialog-foot">
           {backend === "api-key" && status?.hasKey && (
             <button type="button" className="btn btn-danger" onClick={() => void clear()}>

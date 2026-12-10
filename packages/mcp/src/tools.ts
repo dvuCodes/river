@@ -45,9 +45,18 @@ import {
   captureForCard,
   formatCard,
   formatMark,
+  ASSET_CATEGORIES,
+  ASSET_OUTPUT_FORMATS,
+  IMAGE_ASPECT_RATIOS,
+  IMAGE_BACKGROUNDS,
   IMAGE_CARD_W,
+  IMAGE_SIZES,
+  SCENE_LIGHTING_MODES,
+  SCENE_REFLECTION_MODES,
+  SCENE_SHADOW_MODES,
   isInterrupt,
   isStorylet,
+  jobKind,
   jobRenderName,
   LANDED_HEADING,
   lintNarrative,
@@ -115,7 +124,7 @@ import {
 import type { Board, Card, ChangePlan, Choice, Cond, Diagnostic, EngineAdapter, Job, Mark, Passage, Project, StateSchema, Story, StoryIndex } from "@river/core"
 import { z } from "zod"
 import { unifiedDiff } from "./diff"
-import { launchConceptJob, launchWritingJob, type JobLauncher } from "./jobs"
+import { launchAssetJob, launchConceptJob, launchWritingJob, type AssetJobLauncher, type JobLauncher } from "./jobs"
 
 export const READ_TOOL_NAMES = [
   "project_info",
@@ -167,6 +176,7 @@ export const WRITE_TOOL_NAMES = [
   "concept_request",
   "writing_request",
   "writing_write",
+  "asset_request",
 ] as const
 
 export type RiverToolName = (typeof READ_TOOL_NAMES)[number] | (typeof WRITE_TOOL_NAMES)[number]
@@ -209,6 +219,8 @@ export interface RiverToolsOptions {
   writingId?: string
   /** How writing_request starts a job in its own process. Default: River's CLI, `river write-job start`, detached. */
   writingJobLauncher?: JobLauncher
+  /** How asset_request starts a job in its own process. Default: River's CLI, `river asset-job start`, detached. */
+  assetJobLauncher?: AssetJobLauncher
 }
 
 /**
@@ -1677,6 +1689,7 @@ export function createRiverTools(project: Project, opts: RiverToolsOptions = {})
   else {
     tools.push(conceptRequest(project, defaultAuthor, opts.jobLauncher ?? launchConceptJob))
     tools.push(writingRequest(project, defaultAuthor, opts.writingJobLauncher ?? launchWritingJob))
+    tools.push(assetRequest(project, defaultAuthor, opts.assetJobLauncher ?? launchAssetJob))
   }
   return tools
 }
@@ -1811,6 +1824,19 @@ function boardTools(project: Project, author: string): RiverTool[] {
       return { kind: "frame", ref: found.shotId, rev: found.rev, capture: found.at, frame: found.files.findIndex((f) => path.resolve(f) === abs) }
     }
     const variantOf = (v: string | undefined) => (v ? { variant: v } : {})
+    const pendingAsset = /^\.river\/jobs\/(j_[A-Za-z0-9_-]+)\/(asset(?:_([a-e]))?\.(?:png|jpe?g|webp|svg))$/i.exec(rel)
+    if (pendingAsset) {
+      const job = await loadJob(root, pendingAsset[1]!).catch(() => undefined)
+      const asset = job && jobKind(job) === "asset" ? job.assets?.find((a) => a.file.toLowerCase() === pendingAsset[2]!.toLowerCase() && a.render?.ok) : undefined
+      if (job && asset && (job.status === "answered" || (job.status === "accepted" && asset.accepted))) {
+        return {
+          kind: "asset",
+          ref: job.status === "accepted" && asset.acceptedPath ? asset.acceptedPath : job.id,
+          ...variantOf(asset.variant),
+          ...(job.status === "answered" ? { pending: { markId: job.markId, jobId: job.id } } : {}),
+        }
+      }
+    }
     const pending = /^\.river\/jobs\/(j_[A-Za-z0-9_-]+)\/render(?:_([a-e]))?\.png$/.exec(rel)
     if (pending) {
       const job = await loadJob(root, pending[1]!).catch(() => undefined)
@@ -1826,16 +1852,26 @@ function boardTools(project: Project, author: string): RiverTool[] {
       )
       if (backed) return { kind: "concept", ref: accepted[1]!, ...variantOf(accepted[2]) }
     }
+    const acceptedAsset = (await listJobs(root))
+      .filter((j: Job) => jobKind(j) === "asset" && j.status === "accepted")
+      .flatMap((j) => j.assets ?? [])
+      .find((a) => a.accepted && a.acceptedPath === rel)
+    if (acceptedAsset) return { kind: "asset", ref: rel, ...variantOf(acceptedAsset.variant) }
     return { kind: "ref", ref: rel }
   }
 
-  /** The image files a card shows, relative to the root: one for a concept or reference, a capture's frames for a frame card. */
+  /** The image files a card shows, relative to the root: one for a concept/asset/reference, a capture's frames for a frame card. */
   async function imageFiles(card: Card): Promise<string[]> {
     if (card.kind === "frame") {
       const capture = captureForCard(await listCaptures(project, card.ref), card)
       if (!capture) throw new Error(`shot ${card.ref} has no capture${card.capture ? ` from ${card.capture}` : card.rev ? ` at rev ${card.rev}` : ""}${card.capture || card.rev ? " any more" : " yet"}`)
       const files = card.frame !== undefined ? capture.files.slice(card.frame, card.frame + 1) : capture.files
       return files.map((f) => path.relative(root, f).split(path.sep).join("/"))
+    }
+    if (card.kind === "asset" && card.pending) {
+      const job = await loadJob(root, card.pending.jobId).catch(() => undefined)
+      const asset = job?.assets?.find((a) => a.variant === card.variant && a.render?.ok)
+      if (asset) return [`.river/jobs/${job!.id}/${asset.file}`]
     }
     const file = cardImageFile(card)
     if (!file) throw new Error(`${card.id} is a ${card.kind} card, not an image; card_read shows its text`)
@@ -1949,7 +1985,11 @@ function boardTools(project: Project, author: string): RiverTool[] {
           const abs = safePath(project, rel)
           const size = await stat(abs).then((s) => s.size).catch(() => undefined)
           if (size === undefined) {
-            const wait = card.pending ? ` River job ${card.pending.jobId} has not rendered it yet: the user approves its scripts in River first.` : ""
+            const wait = card.pending
+              ? card.kind === "asset"
+                ? ` River asset job ${card.pending.jobId} has not generated it yet.`
+                : ` River job ${card.pending.jobId} has not rendered it yet: the user approves its scripts in River first.`
+              : ""
             throw new Error(`${rel} does not exist.${wait}`)
           }
           if (size > VIEW_MAX_BYTES) throw new Error(`${rel} is ${(size / 1024 / 1024).toFixed(1)} MB; card_view shows images up to 4 MB`)
@@ -2216,6 +2256,77 @@ function writingRequest(project: Project, author: string, launch: JobLauncher): 
           `Started River writing job ${jobId} for ${markId} (${settings.backend}, ${settings.model})${job ? `; it is ${job.status}` : ""}. Its log: ${started.log}.`,
           "It runs in the background for a few minutes, then River lays its takes beside the mark. The story files do not change until the user keeps a take in River.",
           `The mark now follows the job: do not reply on it with a status. board_read shows the job's takes as pending cards; card_read shows a take's text.`,
+        ].join("\n"),
+        data: { jobId, log: started.log },
+      }
+    },
+  })
+}
+
+/** asset_request: an AI image generation job for a mark, run by `river asset-job start` in its own process. */
+function assetRequest(project: Project, author: string, launch: AssetJobLauncher): RiverTool {
+  const root = project.root
+  return define({
+    name: "asset_request",
+    description:
+      "Generate AI image asset options (sprites, props, illustrations; baseline Google Gemini Nano Banana 3) beside a mark. " +
+      "Starts a detached asset job that reads the mark's thread, brief, anchored references, and river.json imageGen style, generates options in .river/jobs/<id>/, and lays them beside the mark. " +
+      "Nothing enters the game assets folder until the user accepts an option in River (or with river asset-job accept).",
+    inputSchema: {
+      board: boardName,
+      markId: entityId,
+      provider: z.string().min(1).max(40).optional().describe('Image provider id. Default from river.json or "gemini"'),
+      model: modelId.optional().describe('Image model id. Default from river.json or "gemini-nano-banana-3"'),
+      count: z.number().int().min(1).max(5).optional().describe("Number of option variations (1..5, default 3)"),
+      aspectRatio: z.enum(IMAGE_ASPECT_RATIOS).optional().describe("Aspect ratio (e.g. 1:1, 16:9, 3:4)"),
+      size: z.enum(IMAGE_SIZES).optional().describe("Resolution preset: 1K, 2K, or 4K"),
+      background: z.enum(IMAGE_BACKGROUNDS).optional().describe('Background mode: "transparent" (RGBA alpha PNG / transparent SVG), "opaque", or "auto"'),
+      format: z.enum(ASSET_OUTPUT_FORMATS).optional().describe('Output format: "png", "svg" (editable <g> layers + live <text>), "webp", or "jpeg"'),
+      category: z.enum(ASSET_CATEGORIES).optional().describe("Asset category preset: sprite, sprite-sheet, tileset, prop, backdrop, fx, or ui"),
+      palette: z.array(z.string().regex(/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i)).max(12).optional().describe("Exact HEX color palette constraints"),
+      outlineColor: z.string().regex(/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i).optional().describe("Exact HEX outline color"),
+      fontFamily: z.string().max(100).optional().describe("Target font family name for live typography"),
+      lighting: z.enum(SCENE_LIGHTING_MODES).optional().describe("Adaptive lighting mode"),
+      shadows: z.enum(SCENE_SHADOW_MODES).optional().describe("Adaptive dynamic shadow mode"),
+      reflections: z.enum(SCENE_REFLECTION_MODES).optional().describe("Adaptive scene reflection mode"),
+      surfaceConformance: z.boolean().optional().describe("Conform decals/graphics to curved or textured 3D surfaces"),
+      targetDir: relPath.optional().describe('Target folder inside the project on accept (default "assets/generated")'),
+    },
+    mutating: true,
+    async run({ board: name, markId, provider, model, count, aspectRatio, size, background, format, category, palette, outlineColor, fontFamily, lighting, shadows, reflections, surfaceConformance, targetDir }) {
+      const b = name ?? DEFAULT_BOARD
+      const mark = (await loadBoard(root, b)).marks.find((m) => m.id === markId)
+      if (!mark) throw new Error(`no mark "${markId}" on board ${b}`)
+      const jobId = newBoardId("j_")
+      const started = await launch({
+        root,
+        board: b,
+        markId,
+        jobId,
+        by: author,
+        ...(provider ? { provider } : {}),
+        ...(model ? { model } : {}),
+        ...(count !== undefined ? { count } : {}),
+        ...(aspectRatio ? { aspectRatio } : {}),
+        ...(size ? { size } : {}),
+        ...(background ? { background } : {}),
+        ...(format ? { format } : {}),
+        ...(category ? { category } : {}),
+        ...(palette?.length ? { palette } : {}),
+        ...(outlineColor ? { outlineColor } : {}),
+        ...(fontFamily ? { fontFamily } : {}),
+        ...(lighting ? { lighting } : {}),
+        ...(shadows ? { shadows } : {}),
+        ...(reflections ? { reflections } : {}),
+        ...(surfaceConformance ? { surfaceConformance: true } : {}),
+        ...(targetDir ? { targetDir } : {}),
+      })
+      const job = await loadJob(root, jobId).catch(() => undefined)
+      return {
+        text: [
+          `Started River asset job ${jobId} for ${markId} (${provider ?? "gemini"}/${model ?? "gemini-nano-banana-3"})${job ? `; it is ${job.status}` : ""}. Its log: ${started.log}.`,
+          "It generates the requested asset options in the background and lays them beside the mark; the user accepts or revises them in River.",
+          "The mark now follows the job: do not reply on it with a status. board_read shows the pending asset cards; card_view shows generated images once ready.",
         ].join("\n"),
         data: { jobId, log: started.log },
       }

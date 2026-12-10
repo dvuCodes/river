@@ -14,8 +14,18 @@
  * root), never on a job branch. A job branch only carries game content: concepts/,
  * stories/, data/, tools/shots/.
  */
+import type {
+  AssetCategory,
+  AssetColorFontControl,
+  AssetOutputFormat,
+  AssetSceneEffects,
+  ImageAspectRatio,
+  ImageBackground,
+  ImageMimeType,
+  ImageSizePreset,
+} from "../assets/assets"
 
-export type CardKind = "frame" | "passage" | "ref" | "concept" | "note"
+export type CardKind = "frame" | "passage" | "ref" | "concept" | "asset" | "note"
 
 export interface Card {
   id: string
@@ -30,6 +40,7 @@ export interface Card {
    * - passage: "<story file>#<passage id>"
    * - ref:     image path relative to the workspace root (.river/refs/...)
    * - concept: concept id (concepts/<id>/)
+   * - asset:   job id while pending (.river/jobs/<id>/asset_<v>.png); project-relative asset path once accepted
    * - note:    unused (text is in `text`). A writing job's take is a note card with `label`, `caption` and `pending`.
    */
   ref: string
@@ -103,8 +114,11 @@ export const CONCEPT_ROLE = "concept-artist"
 /** The role River's writing jobs write as. */
 export const WRITER_ROLE = "story-writer"
 
+/** The role River's AI asset generation jobs write as. */
+export const ASSET_ROLE = "asset-artist"
+
 /** Names an agent may not write as: the user, and River's own job roles. */
-export const RESERVED_AUTHORS: readonly string[] = ["you", CONCEPT_ROLE, WRITER_ROLE]
+export const RESERVED_AUTHORS: readonly string[] = ["you", CONCEPT_ROLE, WRITER_ROLE, ASSET_ROLE]
 
 /**
  * A connector drawn as a curved arrow from one card or mark to another. Users draw them with the arrow tool;
@@ -191,8 +205,44 @@ export interface WritingTakeRecord {
   lintWarnings?: number
 }
 
-/** What a job makes: concept art scripts (the default) or story text. */
-export type JobKind = "concept" | "writing"
+/** What a job makes: concept art scripts (the default), story text, or AI-generated image assets. */
+export type JobKind = "concept" | "writing" | "asset"
+
+/** Parameters recorded on an asset generation job. */
+export interface AssetGenSpec {
+  provider: string
+  model: string
+  prompt: string
+  count: number
+  aspectRatio: ImageAspectRatio
+  size: ImageSizePreset
+  background: ImageBackground
+  format?: AssetOutputFormat
+  category?: AssetCategory
+  svgLayers?: boolean
+  colorFont?: AssetColorFontControl
+  sceneEffects?: AssetSceneEffects
+  references?: string[]
+  targetDir?: string
+}
+
+/** One generated image option of an asset job. */
+export interface JobAssetRecord {
+  variant: string
+  /** File name inside .river/jobs/<jobId>/ while pending (e.g. asset_a.png). */
+  file: string
+  /** Project-relative destination path once accepted (e.g. assets/generated/<jobId>/asset_a.png). */
+  acceptedPath?: string
+  mimeType: ImageMimeType
+  width?: number
+  height?: number
+  sha256?: string
+  /** Provider interaction / response id for multi-turn revision (e.g. Gemini previous_interaction_id). */
+  interactionId?: string
+  caption?: string
+  render?: ScriptRender
+  accepted?: boolean
+}
 
 /** A job's kind, with the default for jobs that have none. */
 export const jobKind = (job: Pick<Job, "kind">): JobKind => job.kind ?? "concept"
@@ -226,7 +276,7 @@ export interface Job {
   board: string
   role: string
   model: string
-  backend: "api-key" | "claude-code"
+  backend: "api-key" | "claude-code" | "image-gen"
   status: JobStatus
   /** Folder name under concepts/ that this job owns. Writing jobs keep an id here too, for the job's own files. */
   conceptId: string
@@ -256,6 +306,10 @@ export interface Job {
   passageIds?: string[]
   /** Writing jobs: the takes the agent wrote, one card each. */
   takes?: WritingTakeRecord[]
+  /** Asset jobs: generation settings and prompts used. */
+  assetSpec?: AssetGenSpec
+  /** Asset jobs: generated option files and metadata. */
+  assets?: JobAssetRecord[]
   /** The job this one revises (the user replied on the mark after that job answered, or it failed). */
   parentJobId?: string
   error?: string
