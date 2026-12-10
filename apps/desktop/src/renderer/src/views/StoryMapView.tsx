@@ -1,8 +1,10 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react"
 import type { CheckDataResult, Diagnostic } from "@river/core"
-import type { PassageDTO, StoryDTO } from "../../../shared/api"
+import type { PassageDTO, ProjectInfo, StoryDTO } from "../../../shared/api"
+import { NarrativeQaPanel } from "../components/NarrativeQaPanel"
 import { StoryMap } from "../components/StoryMap"
 import { cx, errorText, useSmokeReady } from "../util"
+import { buildLintAgentPrompt, buildPassageAgentPrompt } from "./narrativeHelpers"
 
 const SEVERITY_ORDER = { error: 0, warn: 1, info: 2 } as const
 
@@ -69,9 +71,10 @@ function Inspector(props: {
   storyRel: string
   board: string
   onSaved(story: StoryDTO): void
+  onAskAgent?(prompt: string): void
   onClose(): void
 }) {
-  const { passage, storyRel, board, onSaved, onClose } = props
+  const { passage, storyRel, board, onSaved, onAskAgent, onClose } = props
   const [draft, setDraft] = useState(passage.rawText)
   const [name, setName] = useState(passage.name)
   const [status, setStatus] = useState<{ kind: "ok" | "err"; text: string } | null>(null)
@@ -146,6 +149,16 @@ function Inspector(props: {
         <button className="btn insp-pin" data-pin-passage={passage.id} onClick={() => void pin()} title="Add this passage to the storyboard canvas">
           Pin to canvas
         </button>
+        {onAskAgent && (
+          <button
+            className="btn btn-agent"
+            data-action="ask-agent-passage"
+            onClick={() => onAskAgent(buildPassageAgentPrompt(storyRel, passage))}
+            title="Open Agent with this passage's context"
+          >
+            Ask Agent
+          </button>
+        )}
         <button
           className={cx("btn", confirmDelete && "btn-danger")}
           data-delete-passage={passage.id}
@@ -244,13 +257,25 @@ function Inspector(props: {
 }
 
 /** "+ Passage": a small form under the button for a name and optional tags; the new passage is selected once added. */
-function AddPassage(props: { storyRel: string; story: StoryDTO; onAdded(story: StoryDTO, id: string): void }) {
-  const { storyRel, story, onAdded } = props
+function AddPassage(props: {
+  storyRel: string
+  story: StoryDTO
+  prefill?: { name: string; nonce: number } | undefined
+  onAdded(story: StoryDTO, id: string): void
+}) {
+  const { storyRel, story, prefill, onAdded } = props
   const [open, setOpen] = useState(false)
   const [name, setName] = useState("")
   const [tags, setTags] = useState("")
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    if (!prefill) return
+    setName(prefill.name)
+    setTags("")
+    setErr(null)
+    setOpen(true)
+  }, [prefill])
   const close = () => {
     setOpen(false)
     setErr(null)
@@ -314,6 +339,102 @@ function AddPassage(props: { storyRel: string; story: StoryDTO; onAdded(story: S
         </form>
       )}
     </div>
+  )
+}
+
+/** "+ Story": create a new .twee story file inside manifest.stories. */
+function AddStoryButton(props: { onCreated(rel: string, project: ProjectInfo): void }) {
+  const { onCreated } = props
+  const [open, setOpen] = useState(false)
+  const [fileName, setFileName] = useState("")
+  const [title, setTitle] = useState("")
+  const [err, setErr] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const close = () => {
+    setOpen(false)
+    setErr(null)
+  }
+  const submit = async () => {
+    const f = fileName.trim()
+    if (!f) return
+    setBusy(true)
+    setErr(null)
+    try {
+      const res = await window.river.createStory(f, title.trim() || undefined)
+      setFileName("")
+      setTitle("")
+      close()
+      onCreated(res.rel, res.project)
+    } catch (e) {
+      setErr(errorText(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="tb-pop-wrap">
+      <button className={cx("btn", open && "is-on")} data-action="add-story" onClick={() => (open ? close() : setOpen(true))} title="Create a new .twee story file">
+        + Story
+      </button>
+      {open && (
+        <form
+          className="tb-pop add-passage"
+          onSubmit={(e) => {
+            e.preventDefault()
+            void submit()
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.preventDefault()
+              close()
+            }
+          }}
+        >
+          <label className="field">
+            <span>File name</span>
+            <input autoFocus value={fileName} placeholder="chapter_2.twee" onChange={(e) => (setFileName(e.target.value), setErr(null))} aria-label="New story file name" />
+          </label>
+          <label className="field">
+            <span>Title (optional)</span>
+            <input value={title} placeholder="Chapter Two" onChange={(e) => setTitle(e.target.value)} aria-label="New story title" />
+          </label>
+          {err && <p className="err-note">{err}</p>}
+          <footer className="tb-pop-foot">
+            <button type="button" className="btn" onClick={close}>
+              Cancel
+            </button>
+            <button className="btn btn-primary" disabled={busy || !fileName.trim()}>
+              {busy ? "Creating…" : "Create"}
+            </button>
+          </footer>
+        </form>
+      )}
+    </div>
+  )
+}
+
+/** Import Twine 2 HTML story or archive into .twee file(s). */
+function ImportTwineButton(props: { onImported(rel: string, project: ProjectInfo, note: string): void; onError(msg: string): void }) {
+  const [busy, setBusy] = useState(false)
+  const run = async () => {
+    setBusy(true)
+    try {
+      const res = await window.river.importTwine()
+      if (!res) return
+      const first = res.imported[0]
+      if (first) {
+        props.onImported(first, res.project, `Imported ${res.imported.length} story file${res.imported.length === 1 ? "" : "s"} (${res.imported.join(", ")})`)
+      }
+    } catch (e) {
+      props.onError(errorText(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <button className="btn" data-action="import-twine" disabled={busy} onClick={() => void run()} title="Import a Twine 2 HTML story or archive into stories/">
+      {busy ? "Importing…" : "Import Twine"}
+    </button>
   )
 }
 
@@ -400,8 +521,14 @@ function CheckDataButton() {
   )
 }
 
-function LintPanel(props: { diagnostics: Diagnostic[]; story: StoryDTO; onPick(id: string): void }) {
-  const { diagnostics, story, onPick } = props
+function LintPanel(props: {
+  diagnostics: Diagnostic[]
+  story: StoryDTO
+  storyRel: string
+  onPick(id: string): void
+  onAskAgent?(prompt: string): void
+}) {
+  const { diagnostics, story, storyRel, onPick, onAskAgent } = props
   const [collapsed, setCollapsed] = useState(false)
   const sorted = useMemo(() => [...diagnostics].sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]), [diagnostics])
   const counts = { error: 0, warn: 0, info: 0 }
@@ -421,7 +548,7 @@ function LintPanel(props: { diagnostics: Diagnostic[]; story: StoryDTO; onPick(i
         <ul className="lint-list">
           {sorted.length === 0 && <li className="lint-clean">No problems. Every passage is reachable and every condition can be met.</li>}
           {sorted.map((d, i) => (
-            <li key={i}>
+            <li key={i} className="lint-item">
               <button className="lint-row" disabled={!d.passageId} onClick={() => d.passageId && onPick(d.passageId)}>
                 <span className={cx("sev-dot", `sev-${d.severity}`)} />
                 <span className="lint-code mono">{d.code}</span>
@@ -431,6 +558,16 @@ function LintPanel(props: { diagnostics: Diagnostic[]; story: StoryDTO; onPick(i
                   {d.span ? ` · L${d.span.line}` : ""}
                 </span>
               </button>
+              {onAskAgent && (
+                <button
+                  type="button"
+                  className="btn-tiny lint-ask"
+                  title="Ask Agent to fix this lint issue"
+                  onClick={() => onAskAgent(buildLintAgentPrompt(storyRel, d, nameOf(d.passageId) || undefined))}
+                >
+                  Ask Agent
+                </button>
+              )}
             </li>
           ))}
         </ul>
@@ -448,19 +585,47 @@ export function StoryMapView(props: {
   selectedId: string | undefined
   onSelect(id: string | undefined): void
   onStoryChanged(story: StoryDTO): void
+  onProjectUpdated?(project: ProjectInfo, nextStoryRel?: string): void
+  onAskAgent?(prompt: string): void
   onPlayFrom(name: string): void
+  externalFocus?: { id: string; nonce: number } | undefined
   /** The canvas board that pins go to. */
   board: string
   /** river.json has a checkData command: show the Check data button. */
   hasCheckData?: boolean
   active?: boolean
 }) {
-  const { stories, storyRel, onStory, story, storyError, selectedId, onSelect, onStoryChanged, onPlayFrom, board, hasCheckData, active = true } = props
+  const {
+    stories,
+    storyRel,
+    onStory,
+    story,
+    storyError,
+    selectedId,
+    onSelect,
+    onStoryChanged,
+    onProjectUpdated,
+    onAskAgent,
+    onPlayFrom,
+    externalFocus,
+    board,
+    hasCheckData,
+    active = true,
+  } = props
   const [focus, setFocus] = useState<{ id: string; nonce: number }>()
   const [mapReady, setMapReady] = useState(false)
+  const [qaOpen, setQaOpen] = useState(false)
+  const [addPrefill, setAddPrefill] = useState<{ name: string; nonce: number } | undefined>()
+  const [importStatus, setImportStatus] = useState<{ ok: boolean; text: string } | null>(null)
   const saveTimer = useRef<number | undefined>(undefined)
   const pendingMoves = useRef<{ rel: string; positions: Record<string, [number, number]> } | null>(null)
   useSmokeReady("story-map", active && mapReady && Boolean(story))
+
+  useEffect(() => {
+    if (!externalFocus || !story) return
+    if (!story.passages.some((p) => p.id === externalFocus.id)) return
+    setFocus(externalFocus)
+  }, [externalFocus, story])
 
   const selected = story?.passages.find((p) => p.id === selectedId)
   const goto = (id: string) => {
@@ -494,10 +659,31 @@ export function StoryMapView(props: {
             {story.title} · {story.passages.length} passages
           </span>
         )}
+        {importStatus && (
+          <span className={cx("tb-status", !importStatus.ok && "is-err")} title={importStatus.text} onClick={() => setImportStatus(null)}>
+            {importStatus.text}
+          </span>
+        )}
+        <AddStoryButton
+          onCreated={(rel, proj) => {
+            setImportStatus({ ok: true, text: `Created ${rel}` })
+            if (onProjectUpdated) onProjectUpdated(proj, rel)
+            else onStory(rel)
+          }}
+        />
+        <ImportTwineButton
+          onImported={(rel, proj, note) => {
+            setImportStatus({ ok: true, text: note })
+            if (onProjectUpdated) onProjectUpdated(proj, rel)
+            else onStory(rel)
+          }}
+          onError={(msg) => setImportStatus({ ok: false, text: msg })}
+        />
         {story && (
           <AddPassage
             storyRel={storyRel}
             story={story}
+            prefill={addPrefill}
             onAdded={(next, id) => {
               onStoryChanged(next)
               if (id) {
@@ -507,6 +693,16 @@ export function StoryMapView(props: {
               }
             }}
           />
+        )}
+        {story && (
+          <button
+            className={cx("btn", qaOpen && "is-on")}
+            data-action="toggle-narrative-qa"
+            onClick={() => setQaOpen((v) => !v)}
+            title="Toggle Pacing, Monte Carlo Simulation, Table Read, and i18n export"
+          >
+            Narrative QA
+          </button>
         )}
         {story && <ExportButton storyRel={storyRel} />}
         {hasCheckData && <CheckDataButton />}
@@ -524,15 +720,37 @@ export function StoryMapView(props: {
           <p>Loading story…</p>
         </div>
       ) : (
-        <div className={cx("mapview", selected && "has-inspector")}>
+        <div className={cx("mapview", (selected || qaOpen) && "has-inspector")}>
           <div className="map-col">
             <div className="map-wrap">
-              <StoryMap story={story} selectedId={selectedId} onSelect={onSelect} onMoved={onMoved} focus={focus} onReady={() => setMapReady(true)} />
+              <StoryMap
+                story={story}
+                selectedId={selectedId}
+                onSelect={onSelect}
+                onMoved={onMoved}
+                onCreateMissing={(missingName) => setAddPrefill({ name: missingName, nonce: Date.now() })}
+                focus={focus}
+                onReady={() => setMapReady(true)}
+              />
               <MapLegend />
             </div>
-            <LintPanel diagnostics={story.diagnostics} story={story} onPick={goto} />
+            <LintPanel diagnostics={story.diagnostics} story={story} storyRel={storyRel} onPick={goto} onAskAgent={onAskAgent} />
           </div>
-          {selected && <Inspector key={selected.id} passage={selected} storyRel={storyRel} board={board} onSaved={onStoryChanged} onClose={() => onSelect(undefined)} />}
+          {qaOpen ? (
+            <NarrativeQaPanel storyRel={storyRel} story={story} onFocusPassage={goto} onClose={() => setQaOpen(false)} />
+          ) : (
+            selected && (
+              <Inspector
+                key={selected.id}
+                passage={selected}
+                storyRel={storyRel}
+                board={board}
+                onSaved={onStoryChanged}
+                onAskAgent={onAskAgent}
+                onClose={() => onSelect(undefined)}
+              />
+            )
+          )}
         </div>
       )}
     </div>

@@ -37,7 +37,7 @@ type PassageNodeData = {
   litChoices: Set<number> | undefined
 }
 type PassageNode = Node<PassageNodeData, "passage">
-type GhostNode = Node<{ name: string }, "ghost">
+type GhostNode = Node<{ name: string; creatable: boolean }, "ghost">
 
 const HIDDEN_TAGS = new Set(["start", "ending"])
 
@@ -91,10 +91,11 @@ const PassageCard = memo(function PassageCard({ data }: NodeProps<PassageNode>) 
 
 function GhostCard({ data }: NodeProps<GhostNode>) {
   return (
-    <div className="gnode">
+    <div className={cx("gnode", data.creatable && "is-creatable")} title={data.creatable ? `Click to create "${data.name}"` : undefined}>
       <Handle type="target" position={Position.Left} className="h-in" />
       <span className="gnode-k">missing</span>
       <span className="gnode-name">{data.name}</span>
+      {data.creatable && <span className="gnode-action">+ Create “{data.name}”</span>}
     </div>
   )
 }
@@ -105,7 +106,9 @@ type MapNode = PassageNode | GhostNode
 
 /** A node's data is unchanged: same passage object and the same overlay flags. */
 function sameNodeData(a: MapNode, b: MapNode): boolean {
-  if (a.type === "ghost" || b.type === "ghost") return a.type === "ghost" && b.type === "ghost" && a.data.name === b.data.name
+  if (a.type === "ghost" || b.type === "ghost") {
+    return a.type === "ghost" && b.type === "ghost" && a.data.name === b.data.name && a.data.creatable === b.data.creatable
+  }
   const x = a.data
   const y = b.data
   return (
@@ -152,13 +155,15 @@ export interface StoryMapProps {
   open?: OpenStateDTO | undefined
   /** Called when a drag ends, with the new positions of the dragged passages only. */
   onMoved?: ((positions: Record<string, [number, number]>) => void) | undefined
+  /** Called when the user clicks a missing (ghost) passage node to quickly create it. */
+  onCreateMissing?: ((name: string) => void) | undefined
   /** Change the nonce to center the map on `focus.id`. */
   focus?: { id: string; nonce: number } | undefined
   onReady?: (() => void) | undefined
 }
 
 function MapInner(props: StoryMapProps) {
-  const { story, selectedId, onSelect, highlight, open, onMoved, focus, onReady } = props
+  const { story, selectedId, onSelect, highlight, open, onMoved, onCreateMissing, focus, onReady } = props
   const flow = useReactFlow()
   const positions = useRef<Record<string, [number, number]>>({})
   const fileRef = useRef(story.file)
@@ -187,11 +192,17 @@ function MapInner(props: StoryMapProps) {
         let gy = y + 30 + i * 24
         while (usedGhostY.some((u) => Math.abs(u - gy) < 52)) gy += 52
         usedGhostY.push(gy)
-        ghosts.set(target, { id: target, type: "ghost", position: { x: ghostX, y: gy }, data: { name: c.target }, draggable: false })
+        ghosts.set(target, {
+          id: target,
+          type: "ghost",
+          position: { x: ghostX, y: gy },
+          data: { name: c.target, creatable: Boolean(onCreateMissing) },
+          draggable: false,
+        })
       })
     }
     return [...ghosts.values()]
-  }, [story, layout])
+  }, [story, layout, onCreateMissing])
 
   const builtNodes = useMemo(() => {
     const ns: MapNode[] = []
@@ -294,7 +305,15 @@ function MapInner(props: StoryMapProps) {
       nodeTypes={nodeTypes}
       onNodesChange={(changes) => setNodes((ns) => changes.applyTo(ns))}
       onNodeDragStop={onDragStop}
-      onNodeClick={(_e, n) => onSelect(n.type === "passage" ? n.id : undefined)}
+      onNodeClick={(_e, n) => {
+        if (n.type === "passage") {
+          onSelect(n.id)
+        } else if (n.type === "ghost" && onCreateMissing) {
+          onCreateMissing((n as GhostNode).data.name)
+        } else {
+          onSelect(undefined)
+        }
+      }}
       onPaneClick={() => onSelect(undefined)}
       nodesConnectable={false}
       nodesDraggable={Boolean(onMoved)}
