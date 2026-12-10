@@ -556,6 +556,42 @@ export function AssetsView(props: {
     }
   }
 
+  const exportGodotSpriteFrames = async (fps: number) => {
+    if (!raster || !activeSession || !activeTurn || slicingBusy) return
+    const chosen = sprites.filter((s) => selectedSpriteIds.has(s.id))
+    if (chosen.length === 0) return
+    setErr(null)
+    setNote(null)
+    setSlicingBusy(true)
+    try {
+      let textureRelPath = activeTurn.exportedPaths?.at(-1)
+      if (!textureRelPath) {
+        const dir = spriteExportDir.trim().replace(/\\/g, "/").replace(/\/+$/, "") || (imageStatus?.defaults.targetDir ?? DEFAULT_ASSETS_DIR)
+        const slug = sanitizeSpriteName(activeSession.title || "spritesheet", "spritesheet")
+        const exported = await window.river.assetStudioExport(activeSession.id, activeTurn.id, {
+          outFile: `${dir}/${slug}_sheet.png`,
+          overwrite: true,
+        })
+        textureRelPath = exported.file
+        setSessions((prev) => prev.map((s) => (s.id === exported.session.id ? exported.session : s)))
+      }
+      const res = await window.river.exportSpriteFrames({
+        textureRelPath,
+        sprites: chosen,
+        animationName: sanitizeSpriteName(activeSession.title || "default", "default"),
+        fps,
+        loop: true,
+        overwrite: overwriteExport,
+      })
+      setProjectFiles(await window.river.assetStudioProjectFiles())
+      setNote(`Exported Godot SpriteFrames (${res.frameCount} frame${res.frameCount === 1 ? "" : "s"} @ ${fps} fps) to ${res.outFile}`)
+    } catch (e) {
+      setErr(errorText(e))
+    } finally {
+      setSlicingBusy(false)
+    }
+  }
+
   const useSelectedSpriteAsReference = async () => {
     if (!raster || slicingBusy) return
     const chosen = sprites.filter((s) => selectedSpriteIds.has(s.id))
@@ -1272,6 +1308,7 @@ export function AssetsView(props: {
               onChangeIncludeAtlas={setSpriteIncludeAtlas}
               onExportSelected={() => void exportSelectedSprites()}
               onExportUniformStrip={() => void exportUniformStrip()}
+              onExportSpriteFrames={(fps) => void exportGodotSpriteFrames(fps)}
               onUseSelectedAsReference={() => void useSelectedSpriteAsReference()}
               onPinSelectedToCanvas={() => void pinSelectedSpriteToCanvas()}
             />

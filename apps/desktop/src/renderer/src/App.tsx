@@ -1,5 +1,7 @@
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react"
 import type { AgentStatus, CanvasTheme, ImageGenStatus, PlaySnapshot, ProjectInfo, StoryDTO, ViewId } from "../../shared/api"
+import { NewProjectDialog } from "./components/NewProjectDialog"
+import { ProjectDrawer } from "./components/ProjectDrawer"
 import { SettingsDialog } from "./components/SettingsDialog"
 import { cx, errorText, isSmoke } from "./util"
 import { CanvasView } from "./views/CanvasView"
@@ -106,12 +108,12 @@ function RiverMark() {
   )
 }
 
-function Welcome(props: { project: ProjectInfo | null; onOpen(): void }) {
+function Welcome(props: { project: ProjectInfo | null; onOpen(): void; onNewProject(): void }) {
   return (
     <div className="welcome">
       <RiverMark />
       <h1>River</h1>
-      <p>Open a game folder that has a river.json. River shows its stories, routes, frames and review threads.</p>
+      <p>Open a game folder that has a river.json, or scaffold a new game project with starter story, state, and runtime.</p>
       {props.project?.error && (
         <div className="banner banner-err">
           <b className="mono">{props.project.root}</b>
@@ -119,9 +121,14 @@ function Welcome(props: { project: ProjectInfo | null; onOpen(): void }) {
           {props.project.error}
         </div>
       )}
-      <button className="btn btn-primary" onClick={props.onOpen}>
-        Open project…
-      </button>
+      <div className="welcome-actions">
+        <button className="btn btn-primary" onClick={props.onOpen}>
+          Open project…
+        </button>
+        <button className="btn" data-action="new-project" onClick={props.onNewProject}>
+          New game project
+        </button>
+      </div>
     </div>
   )
 }
@@ -144,6 +151,15 @@ function ProjectViewHost(props: {
   storyStale: boolean
   setStoryStale(stale: boolean): void
   onPlayFrom(name: string): void
+  onEditPassage(passageId: string): void
+  onOpenPassage(story: string, passageId: string): void
+  onOpenFrame(shotId: string, frame?: number): void
+  onOpenAssets(): void
+  onProjectUpdated(project: ProjectInfo, nextStoryRel?: string): void
+  onAskAgentPrompt(prompt: string): void
+  storyFocus?: { id: string; nonce: number } | undefined
+  frameFocus?: { shotId: string; frame?: number | undefined; nonce: number } | undefined
+  agentPrefill?: { prompt: string; nonce: number } | undefined
   openBoard: string
   setBoard(b: string): void
   storyTick: { rel: string; n: number } | null
@@ -179,6 +195,15 @@ function ProjectViewHost(props: {
     storyStale,
     setStoryStale,
     onPlayFrom,
+    onEditPassage,
+    onOpenPassage,
+    onOpenFrame,
+    onOpenAssets,
+    onProjectUpdated,
+    onAskAgentPrompt,
+    storyFocus,
+    frameFocus,
+    agentPrefill,
     openBoard,
     setBoard,
     storyTick,
@@ -210,7 +235,27 @@ function ProjectViewHost(props: {
       {showNoStories && (
         <div className="empty-state">
           <h2>No stories</h2>
-          <p>Add a .twee file to the stories folder. River will pick it up.</p>
+          <p>Create a new .twee story or import a Twine HTML story to get started.</p>
+          <div className="welcome-actions">
+            <button
+              className="btn btn-primary"
+              onClick={() => {
+                void window.river.createStory("main.twee", project.name).then((res) => onProjectUpdated(res.project, res.rel))
+              }}
+            >
+              + New story
+            </button>
+            <button
+              className="btn"
+              onClick={() => {
+                void window.river.importTwine().then((res) => {
+                  if (res && res.imported[0]) onProjectUpdated(res.project, res.imported[0])
+                })
+              }}
+            >
+              Import Twine
+            </button>
+          </div>
         </div>
       )}
       {hasStories && isMounted("story-map") && (
@@ -226,11 +271,14 @@ function ProjectViewHost(props: {
             storyError={storyError}
             selectedId={selectedId}
             onSelect={setSelectedId}
+            externalFocus={storyFocus}
             onStoryChanged={(s) => {
               // River's own writes are not echoed by the watcher, so mark an open playtest stale here.
               setStory(s)
               setStoryStale(true)
             }}
+            onProjectUpdated={onProjectUpdated}
+            onAskAgent={onAskAgentPrompt}
             onPlayFrom={onPlayFrom}
           />
         </div>
@@ -252,7 +300,9 @@ function ProjectViewHost(props: {
         <div className={cx("view-slot", view !== "playtest" && "is-hidden")} hidden={view !== "playtest"}>
           <PlaytestView
             active={view === "playtest"}
+            stories={project.stories}
             storyRel={storyRel}
+            onStory={setStoryRel}
             story={story}
             snap={playSnap}
             setSnap={(s) => {
@@ -263,6 +313,7 @@ function ProjectViewHost(props: {
             startedNonce={playStartedNonce}
             setStartedNonce={setPlayStartedNonce}
             storyStale={storyStale && playSnap !== null}
+            onEditPassage={onEditPassage}
           />
         </div>
       )}
@@ -277,12 +328,22 @@ function ProjectViewHost(props: {
             onTheme={onCanvasTheme}
             imageStatus={imageStatus}
             onOpenSettings={onOpenSettings}
+            onOpenPassage={onOpenPassage}
+            onOpenFrame={onOpenFrame}
+            onOpenAssets={onOpenAssets}
           />
         </div>
       )}
       {isMounted("frames") && (
         <div className={cx("view-slot", view !== "frames" && "is-hidden")} hidden={view !== "frames"}>
-          <FramesView active={view === "frames"} tick={framesTick} board={openBoard} onAgent={onAgentIntent} onOpenBoard={onOpenBoard} />
+          <FramesView
+            active={view === "frames"}
+            tick={framesTick}
+            board={openBoard}
+            focusShot={frameFocus}
+            onAgent={onAgentIntent}
+            onOpenBoard={onOpenBoard}
+          />
         </div>
       )}
       {isMounted("assets") && (
@@ -307,6 +368,7 @@ function ProjectViewHost(props: {
             ctx={agentCtx}
             setCtx={setAgentCtx}
             storyRel={storyRel || undefined}
+            prefill={agentPrefill}
             onSettings={onOpenSettings}
           />
         </div>
@@ -333,6 +395,11 @@ export function App() {
   const [agentStatus, setAgentStatus] = useState<AgentStatus | null>(null)
   const [imageStatus, setImageStatus] = useState<ImageGenStatus | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [newProjectOpen, setNewProjectOpen] = useState(false)
+  const [projectDrawerOpen, setProjectDrawerOpen] = useState(false)
+  const [storyFocus, setStoryFocus] = useState<{ id: string; nonce: number } | undefined>()
+  const [frameFocus, setFrameFocus] = useState<{ shotId: string; frame?: number | undefined; nonce: number } | undefined>()
+  const [agentPrefill, setAgentPrefill] = useState<{ prompt: string; nonce: number } | undefined>()
   const [board, setBoard] = useState<string | null>(null)
   const [canvasTheme, setCanvasTheme] = useState<CanvasTheme>("paper")
   const agent = useAgentSession()
@@ -483,15 +550,52 @@ export function App() {
     setView("agent")
   }
 
+  const onAskAgentPrompt = (prompt: string) => {
+    setAgentCtx({ mode: "story" })
+    setAgentPrefill({ prompt, nonce: Date.now() })
+    setView("agent")
+  }
+
+  const openPassageInStoryMap = useCallback((targetStory: string, passageId: string) => {
+    if (targetStory && targetStory !== storyRelRef.current) {
+      setStoryRel(targetStory)
+    }
+    setSelectedId(passageId)
+    setStoryFocus({ id: passageId, nonce: Date.now() })
+    setView("story-map")
+  }, [])
+
+  const openFrameInFramesView = useCallback((shotId: string, frame?: number) => {
+    setFrameFocus({ shotId, frame, nonce: Date.now() })
+    setView("frames")
+  }, [])
+
+  const handleProjectUpdated = useCallback(
+    (next: ProjectInfo, nextStoryRel?: string) => {
+      applyProject(next)
+      if (nextStoryRel) setStoryRel(nextStoryRel)
+    },
+    [applyProject],
+  )
+
   if (project === undefined || (project && !project.error && board === null)) return <div className="boot" />
   if (project === null || project.error) {
     return (
-      <Welcome
-        project={project}
-        onOpen={() => {
-          void window.river.pickProject().then(applyProject)
-        }}
-      />
+      <>
+        <Welcome
+          project={project}
+          onOpen={() => {
+            void window.river.pickProject().then(applyProject)
+          }}
+          onNewProject={() => setNewProjectOpen(true)}
+        />
+        {newProjectOpen && (
+          <NewProjectDialog
+            onCreated={applyProject}
+            onClose={() => setNewProjectOpen(false)}
+          />
+        )}
+      </>
     )
   }
 
@@ -508,6 +612,26 @@ export function App() {
           <span className="project-name">{project.name}</span>
           <span className="project-root mono">{project.root.split(/[\\/]/).slice(-2).join("/")}</span>
         </button>
+        <div className="project-quick-actions">
+          <button
+            type="button"
+            className="btn"
+            data-action="open-project-drawer"
+            onClick={() => setProjectDrawerOpen(true)}
+            title="Brief & Voice, State Schema, Godot Engine, and Checkpoints"
+          >
+            Project
+          </button>
+          <button
+            type="button"
+            className="btn"
+            data-action="new-project"
+            onClick={() => setNewProjectOpen(true)}
+            title="Create a new game project"
+          >
+            + New
+          </button>
+        </div>
         {groups.map((g) => (
           <div key={g} className="nav-group">
             <span className="nav-group-label">{g}</span>
@@ -566,6 +690,15 @@ export function App() {
             setStoryStale(false)
             setView("playtest")
           }}
+          onEditPassage={(passageId) => openPassageInStoryMap(storyRel, passageId)}
+          onOpenPassage={openPassageInStoryMap}
+          onOpenFrame={openFrameInFramesView}
+          onOpenAssets={() => setView("assets")}
+          onProjectUpdated={handleProjectUpdated}
+          onAskAgentPrompt={onAskAgentPrompt}
+          storyFocus={storyFocus}
+          frameFocus={frameFocus}
+          agentPrefill={agentPrefill}
           openBoard={openBoard}
           setBoard={setBoard}
           storyTick={storyTick}
@@ -591,6 +724,29 @@ export function App() {
           imageStatus={imageStatus}
           onImageStatus={setImageStatus}
           onClose={() => setSettingsOpen(false)}
+        />
+      )}
+      {newProjectOpen && (
+        <NewProjectDialog
+          onCreated={applyProject}
+          onClose={() => setNewProjectOpen(false)}
+        />
+      )}
+      {projectDrawerOpen && (
+        <ProjectDrawer
+          project={project}
+          onSchemaSaved={() => {
+            if (storyRelRef.current) void loadStory(storyRelRef.current)
+            setStoryStale(true)
+          }}
+          onRestored={() => {
+            void window.river.getProject().then(applyProject)
+            if (storyRelRef.current) void loadStory(storyRelRef.current)
+            setFramesTick((t) => t + 1)
+            setAssetsTick((t) => t + 1)
+            setStoryStale(true)
+          }}
+          onClose={() => setProjectDrawerOpen(false)}
         />
       )}
     </div>
