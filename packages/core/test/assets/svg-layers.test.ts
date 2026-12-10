@@ -45,15 +45,26 @@ const SAMPLE_SVG = `<?xml version="1.0" encoding="UTF-8"?>
 
 describe("SVG sanitization, layers, live text edits, and asset helpers", () => {
   it("strips dangerous tags, event handlers, and javascript URIs while keeping vector layers", () => {
-    const dirty = `<svg viewBox="0 0 100 100" onload="alert(1)"><script>evil()</script><foreignObject><div>x</div></foreignObject><g id="body"><a href="javascript:alert(2)"><rect width="10" height="10" onclick="hack()" fill="#00f5d4"/></a></g></svg>`
+    const dirty = `<svg viewBox="0 0 100 100" onload="alert(1)"><style>@import url("https://evil.test/x.css"); .a { fill: url(javascript:alert(3)); }</style><script>evil()</script><foreignObject><div>x</div></foreignObject><animate attributeName="href" to="javascript:alert(4)"/><g id="body"><a href="javascript:alert(2)"><image href="data:image/svg+xml;base64,PHN2Zz4=" /><rect width="10" height="10" onclick="hack()" fill="#00f5d4"/></a></g></svg>`
     const clean = sanitizeSvg(dirty)
     expect(clean).not.toMatch(/<script/i)
     expect(clean).not.toMatch(/<foreignObject/i)
+    expect(clean).not.toMatch(/<animate/i)
+    expect(clean).not.toMatch(/@import/i)
+    expect(clean).not.toMatch(/data:image\/svg\+xml/i)
     expect(clean).not.toMatch(/onload=/i)
     expect(clean).not.toMatch(/onclick=/i)
     expect(clean).not.toMatch(/javascript:/i)
     expect(clean).toContain('<g id="body">')
     expect(clean).toContain('fill="#00f5d4"')
+  })
+
+  it("preserves all groups during reorder even when duplicate ids appear", () => {
+    const dup = `<svg viewBox="0 0 64 64"><g id="part"><rect width="10" height="10" fill="#111111"/></g><g id="part"><circle cx="20" cy="20" r="5" fill="#222222"/></g></svg>`
+    const doc = parseSvgDocument(dup)
+    expect(doc.layers.map((l) => l.id)).toEqual(["part", "part-2"])
+    const reordered = applySvgEdits(dup, { layerOrder: ["part-2", "part"] })
+    expect(reordered.indexOf("<circle")).toBeLessThan(reordered.indexOf("<rect"))
   })
 
   it("parses SVG dimensions, top-level layers, live text nodes, and HEX palette", async () => {

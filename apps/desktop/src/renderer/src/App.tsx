@@ -359,6 +359,7 @@ export function App() {
           <FramesView tick={framesTick} board={openBoard} onAgent={onAgentIntent} onOpenBoard={() => setView("canvas")} />
         ) : view === "assets" ? (
           <AssetsView
+            key={project.root}
             board={openBoard}
             imageStatus={imageStatus}
             onOpenSettings={() => setSettingsOpen(true)}

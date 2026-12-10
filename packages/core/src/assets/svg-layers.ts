@@ -49,8 +49,10 @@ export interface SvgLayerEdits {
 
 const DANGEROUS_PAIRED = /<\s*(script|foreignObject|iframe|object|embed)\b[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi
 const DANGEROUS_SELF_CLOSING = /<\s*(script|foreignObject|iframe|object|embed)\b[^>]*\/?>/gi
+const DANGEROUS_ANIM_HREF = /<\s*(?:animate|set)\b[^>]*attributeName\s*=\s*(?:"(?:xlink:href|href|on[a-z]+)"|'(?:xlink:href|href|on[a-z]+)'|(?:xlink:href|href|on[a-z]+))[^>]*\/?>/gi
 const EVENT_ATTR = /\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi
-const UNSAFE_URI = /\b(xlink:href|href|src)\s*=\s*(["'])\s*(?:javascript:|vbscript:|data\s*:\s*text\/html)[^"']*\2/gi
+const UNSAFE_URI = /\b(xlink:href|href|src)\s*=\s*(?:(["'])\s*(?:javascript:|vbscript:|data\s*:\s*(?:text\/html|image\/svg\+xml))[^"']*\2|(?:javascript:|vbscript:|data\s*:\s*(?:text\/html|image\/svg\+xml))[^\s>]*)/gi
+const UNSAFE_STYLE_EXPR = /(?:@import\b[^;]*;?|url\(\s*['"]?\s*(?:javascript:|vbscript:|data\s*:\s*text\/html)[^)]*\)|expression\s*\([^)]*\))/gi
 const HEX_RE = /#(?:[0-9a-f]{6}|[0-9a-f]{3})\b/gi
 
 function normHex(hex: string): string {
@@ -94,8 +96,12 @@ export function sanitizeSvg(raw: string): string {
   let out = raw.replace(/^\uFEFF/, "").trim()
   out = out.replace(DANGEROUS_PAIRED, "")
   out = out.replace(DANGEROUS_SELF_CLOSING, "")
+  out = out.replace(DANGEROUS_ANIM_HREF, "")
   out = out.replace(EVENT_ATTR, "")
   out = out.replace(UNSAFE_URI, "")
+  out = out.replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi, (_m, open: string, css: string, close: string) => {
+    return `${open}${css.replace(UNSAFE_STYLE_EXPR, "")}${close}`
+  })
   return out
 }
 
@@ -161,6 +167,17 @@ function findTopLevelGroups(svg: string): TopLevelGroupSpan[] {
   tokenRe.lastIndex = bodyStart
 
   const groups: TopLevelGroupSpan[] = []
+  const seenIds = new Set<string>()
+  const uniqueId = (rawId: string | undefined, index: number): string => {
+    const base = rawId || `layer-${index}`
+    let candidate = base
+    let n = 2
+    while (seenIds.has(candidate)) {
+      candidate = `${base}-${n++}`
+    }
+    seenIds.add(candidate)
+    return candidate
+  }
   let defsDepth = 0
   let gDepth = 0
   let activeStart = -1
@@ -191,7 +208,7 @@ function findTopLevelGroups(svg: string): TopLevelGroupSpan[] {
       if (isSelfClose) {
         if (gDepth === 0) {
           idx += 1
-          const id = getAttr(tag, "id") || `layer-${idx}`
+          const id = uniqueId(getAttr(tag, "id"), idx)
           const label = getAttr(tag, "data-label") || getAttr(tag, "inkscape:label") || id
           groups.push({ id, label, start: m.index, end: tokenRe.lastIndex, openTagEnd: tokenRe.lastIndex, raw: tag, openTag: tag })
         }
@@ -209,7 +226,7 @@ function findTopLevelGroups(svg: string): TopLevelGroupSpan[] {
         if (gDepth === 0 && activeStart >= 0) {
           idx += 1
           const end = tokenRe.lastIndex
-          const id = getAttr(activeOpenTag, "id") || `layer-${idx}`
+          const id = uniqueId(getAttr(activeOpenTag, "id"), idx)
           const label = getAttr(activeOpenTag, "data-label") || getAttr(activeOpenTag, "inkscape:label") || id
           groups.push({
             id,

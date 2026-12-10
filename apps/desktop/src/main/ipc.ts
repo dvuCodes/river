@@ -988,14 +988,19 @@ export function registerIpc(windowGetter: () => BrowserWindow | null, opts: { jo
     const res = win ? await dialog.showOpenDialog(win, dialogOpts) : await dialog.showOpenDialog(dialogOpts)
     const picked = res.filePaths[0]
     if (res.canceled || !picked) return null
-    const rel = relative(p.root, picked)
-    if (rel && !rel.startsWith("..") && !resolve(picked).startsWith("\\\\") && !rel.includes(":")) {
-      return rel.split(sep).join("/")
-    }
     const ext = extname(picked).toLowerCase()
     if (![".png", ".jpg", ".jpeg", ".webp"].includes(ext)) throw new Error("Reference images must be PNG, JPEG, or WebP.")
     const bytes = await readFile(picked)
+    if (bytes.length === 0) throw new Error("Reference image is empty.")
     if (bytes.length > 4 * 1024 * 1024) throw new Error("Reference image exceeds 4 MB.")
+    const rel = relative(p.root, picked)
+    if (rel && !rel.startsWith("..") && !resolve(picked).startsWith("\\\\") && !rel.includes(":")) {
+      const posixRel = rel.split(sep).join("/")
+      if (!posixRel.startsWith(".git/")) {
+        safePath(p, posixRel)
+        return posixRel
+      }
+    }
     const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 16)
     const refsDir = join(p.root, ".river", "refs")
     await mkdir(refsDir, { recursive: true })
