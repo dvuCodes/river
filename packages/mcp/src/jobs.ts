@@ -63,11 +63,19 @@ export interface AssetJobLaunch {
 }
 
 export type AssetStudioSubcommand = "list" | "show" | "generate" | "edit-svg" | "save"
+export type AudioCliSubcommand = "providers" | "generate"
 
 /** Runs `river asset-studio <subcommand> --root=... --json ...` and returns the parsed JSON payload. */
 export type AssetStudioRunner = (
   root: string,
   subcommand: AssetStudioSubcommand,
+  args: readonly string[],
+) => Promise<unknown>
+
+/** Runs `river audio <subcommand> --root=... --json ...` and returns the parsed JSON payload. */
+export type AudioCliRunner = (
+  root: string,
+  subcommand: AudioCliSubcommand,
   args: readonly string[],
 ) => Promise<unknown>
 
@@ -244,6 +252,69 @@ export function runAssetStudioCli(
         resolve(JSON.parse(stdout))
       } catch (err) {
         reject(new Error(`river asset-studio ${subcommand} returned invalid JSON: ${(err as Error).message}`))
+      }
+    })
+  })
+}
+
+/** Run `river audio <subcommand> --root=<root> --json ...` and parse its JSON stdout. */
+export function runAudioCli(
+  root: string,
+  subcommand: AudioCliSubcommand,
+  extraArgs: readonly string[] = [],
+): Promise<unknown> {
+  const timeoutMs = subcommand === "generate" ? 120_000 : 30_000
+  const args = [
+    "--import",
+    tsxLoader(),
+    cliEntryPath(),
+    "audio",
+    subcommand,
+    `--root=${root}`,
+    "--json",
+    ...extraArgs,
+  ]
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, args, {
+      cwd: root,
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    })
+    let stdout = ""
+    let stderr = ""
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      child.kill()
+    }, timeoutMs)
+    timer.unref()
+    child.stdout.setEncoding("utf8")
+    child.stderr.setEncoding("utf8")
+    child.stdout.on("data", (chunk: string) => {
+      stdout += chunk
+    })
+    child.stderr.on("data", (chunk: string) => {
+      stderr += chunk
+    })
+    child.once("error", (err) => {
+      clearTimeout(timer)
+      reject(new Error(`river audio ${subcommand} failed to launch: ${err.message}`))
+    })
+    child.once("close", (code) => {
+      clearTimeout(timer)
+      if (timedOut) {
+        reject(new Error(`river audio ${subcommand} timed out after ${timeoutMs / 1000}s`))
+        return
+      }
+      if (code !== 0) {
+        const msg = stderr.trim() || stdout.trim() || `exit ${code}`
+        reject(new Error(msg))
+        return
+      }
+      try {
+        resolve(JSON.parse(stdout))
+      } catch (err) {
+        reject(new Error(`river audio ${subcommand} returned invalid JSON: ${(err as Error).message}`))
       }
     })
   })

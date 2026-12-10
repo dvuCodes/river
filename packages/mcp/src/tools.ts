@@ -133,7 +133,7 @@ import {
 import type { Board, Card, ChangePlan, Choice, Cond, Diagnostic, EngineAdapter, Job, Mark, Passage, Project, RiverManifest, StateSchema, Story, StoryIndex, SvgDocumentInfo } from "@river/core"
 import { z } from "zod"
 import { unifiedDiff } from "./diff"
-import { launchAssetJob, launchConceptJob, launchWritingJob, runAssetStudioCli, type AssetJobLauncher, type AssetStudioRunner, type JobLauncher } from "./jobs"
+import { launchAssetJob, launchConceptJob, launchWritingJob, runAssetStudioCli, runAudioCli, type AssetJobLauncher, type AssetStudioRunner, type AudioCliRunner, type JobLauncher } from "./jobs"
 
 export const READ_TOOL_NAMES = [
   "project_info",
@@ -160,6 +160,7 @@ export const READ_TOOL_NAMES = [
   "mark_read",
   "card_view",
   "asset_studio_list",
+  "audio_providers",
 ] as const
 
 export const WRITE_TOOL_NAMES = [
@@ -198,6 +199,7 @@ export const WRITE_TOOL_NAMES = [
   "manifest_edit",
   "story_create",
   "brief_edit",
+  "audio_generate",
 ] as const
 
 export type RiverToolName = (typeof READ_TOOL_NAMES)[number] | (typeof WRITE_TOOL_NAMES)[number]
@@ -244,6 +246,8 @@ export interface RiverToolsOptions {
   assetJobLauncher?: AssetJobLauncher
   /** How asset_studio_* tools invoke `river asset-studio <subcommand> --json`. Default: River's CLI. */
   assetStudioRunner?: AssetStudioRunner
+  /** How audio_providers and audio_generate invoke `river audio <subcommand> --json`. Default: River's CLI. */
+  audioCliRunner?: AudioCliRunner
   /** Allow file_create/file_edit/file_delete outside manifest.editable globs (e.g. inside an isolated worktree). Default false. */
   allowOutsideEditable?: boolean
 }
@@ -2246,8 +2250,10 @@ export function createRiverTools(project: Project, opts: RiverToolsOptions = {})
   }
 
   const studioRunner = opts.assetStudioRunner ?? runAssetStudioCli
+  const audioRunner = opts.audioCliRunner ?? runAudioCli
   tools.push(...boardTools(project, defaultAuthor))
   tools.push(assetStudioList(project, studioRunner))
+  tools.push(audioProviders(project, audioRunner))
   // A job's own server never starts another job, of either kind.
   if (opts.conceptId !== undefined) tools.push(conceptWrite(project, opts.conceptId))
   else if (opts.writingId !== undefined) tools.push(writingWrite(opts.writingId))
@@ -2258,6 +2264,7 @@ export function createRiverTools(project: Project, opts: RiverToolsOptions = {})
     tools.push(assetStudioGenerate(project, studioRunner))
     tools.push(assetStudioEditSvg(project, studioRunner))
     tools.push(assetStudioSave(project, studioRunner))
+    tools.push(audioGenerate(project, audioRunner))
   }
   return tools
 }
@@ -3205,6 +3212,84 @@ function assetStudioSave(project: Project, runStudio: AssetStudioRunner): RiverT
         text: `Saved studio turn ${turnId} (session ${sessionId}) to ${data.file} (${data.width}x${data.height}, ${data.mimeType}).`,
         data,
       }
+    },
+  })
+}
+
+interface AudioProviderSummary {
+  id: string
+  label: string
+  supportedKinds: string[]
+  envKeys: string[]
+  offline: boolean
+  defaultModel?: string
+}
+
+/** audio_providers: list registered audio providers via `river audio providers --json`. */
+function audioProviders(project: Project, runAudio: AudioCliRunner): RiverTool {
+  const root = project.root
+  return define({
+    name: "audio_providers",
+    description:
+      "List registered audio providers (including the offline procedural-wav SFX/ambient synthesizer and remote providers such as elevenlabs) and their supported kinds.",
+    inputSchema: {},
+    mutating: false,
+    async run() {
+      const data = (await runAudio(root, "providers", [])) as { providers: AudioProviderSummary[] }
+      const list = data.providers ?? []
+      if (list.length === 0) return { text: "No audio providers registered.", data }
+      const lines = list.map(
+        (p) =>
+          `${p.id}  ${p.label}  (kinds: ${p.supportedKinds.join(", ")}, offline=${p.offline}${p.envKeys.length ? `, env: ${p.envKeys.join(", ")}` : ""})`,
+      )
+      return { text: lines.join("\n"), data }
+    },
+  })
+}
+
+/** audio_generate: generate an audio file into the project via `river audio generate --json`. */
+function audioGenerate(project: Project, runAudio: AudioCliRunner): RiverTool {
+  const root = project.root
+  return define({
+    name: "audio_generate",
+    description:
+      "Generate a game audio file (SFX, VO, or ambient/music) into the project via `river audio generate`. Uses the offline procedural-wav synthesizer by default (zero API keys needed).",
+    inputSchema: {
+      prompt: z.string().min(1).max(2000).describe('Sound description, e.g. "bright coin pickup chime" or "retro laser zap"'),
+      kind: z.enum(["sfx", "vo", "music"]).optional().describe('Audio kind: "sfx" (default), "vo", or "music"'),
+      outFile: relPath.describe("Output file path relative to project root, e.g. audio/sfx/coin.wav"),
+      provider: z.string().min(1).max(40).optional().describe('Audio provider id (default "procedural-wav")'),
+      durationSec: z.number().min(0.05).max(15).optional().describe("Target duration in seconds (0.05..15)"),
+      seed: z.number().int().optional().describe("Deterministic integer seed for procedural synthesis"),
+      voice: z.string().max(120).optional().describe("Voice id for VO providers"),
+      model: modelId.optional().describe("Model id for remote audio providers"),
+      overwrite: z.boolean().optional().describe("Allow overwriting an existing file. Default false"),
+    },
+    mutating: true,
+    async run({ prompt, kind, outFile, provider, durationSec, seed, voice, model, overwrite }) {
+      const rel = normalizeRel(outFile)
+      if (!rel) throw new Error(`outFile "${outFile}" must be relative to the project root, without '..'`)
+      safePath(project, rel)
+      const args: string[] = [`--prompt=${prompt}`, `--kind=${kind ?? "sfx"}`, `--out=${rel}`]
+      if (provider) args.push(`--provider=${provider}`)
+      if (durationSec !== undefined) args.push(`--duration=${durationSec}`)
+      if (seed !== undefined) args.push(`--seed=${seed}`)
+      if (voice) args.push(`--voice=${voice}`)
+      if (model) args.push(`--model=${model}`)
+      if (overwrite) args.push("--overwrite")
+      const data = (await runAudio(root, "generate", args)) as {
+        file: string
+        absPath: string
+        bytes: number
+        mimeType: string
+        durationSec: number
+        sampleRate: number
+        channels: number
+        provider: string
+        preset?: string
+      }
+      const text = `Generated ${kind ?? "sfx"} audio at ${data.file} (${data.bytes} bytes, ${data.durationSec.toFixed(2)}s, ${data.mimeType}, ${data.provider}${data.preset ? `/${data.preset}` : ""}).`
+      return { text, data }
     },
   })
 }

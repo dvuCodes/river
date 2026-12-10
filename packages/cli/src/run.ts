@@ -54,7 +54,7 @@ import {
   writeTwee3,
 } from "@river/core"
 import type { Diagnostic, EngineAdapter, Project, StateSchema, Story, StoryWorkspace, StringEntry } from "@river/core"
-import { cmdAsset, cmdAssetJob, cmdAssetStudio, cmdBoard, cmdCard, cmdJob, cmdMark, cmdWriteJob } from "./jobs"
+import { cmdAsset, cmdAssetJob, cmdAssetStudio, cmdAudio, cmdBoard, cmdCard, cmdJob, cmdMark, cmdProviders, cmdWriteJob } from "./jobs"
 
 export interface RunIo {
   /** Where normal output goes. Default: process.stdout. */
@@ -163,6 +163,10 @@ Storyboard (--board defaults to main):
                                            apply live layer/color/text edits to an SVG studio turn without an API call
   asset-studio save [dir] --session <id> --turn <id> [--out <rel>] [--target-dir <rel>] [--overwrite] [--json]
                                            export an Asset Studio turn into the game project's assets folder
+  providers [--json]                       list registered LLM, image, and audio providers
+  audio providers [--json]                 list registered audio providers
+  audio generate <prompt> --kind sfx|vo|music --out <rel> [--provider procedural-wav] [--duration 0.4] [--seed 1] [--voice <id>] [--overwrite] [--json]
+                                           generate an audio file (offline procedural WAV SFX or remote provider)
 
 --model takes any model id (default claude-sonnet-5-5; for example claude-opus-5-5 or claude-haiku-4-5).
 `
@@ -285,6 +289,9 @@ export async function run(argv: string[], io: RunIo = {}): Promise<number> {
         "edits-file": { type: "string" },
         svg: { type: "string" },
         "svg-file": { type: "string" },
+        kind: { type: "string" },
+        duration: { type: "string" },
+        voice: { type: "string" },
         help: { type: "boolean", short: "h" },
       },
     })
@@ -470,6 +477,24 @@ export async function run(argv: string[], io: RunIo = {}): Promise<number> {
       case "asset-studio": {
         const [sub, dir] = upTo(rest, 2, "asset-studio <list|show|generate|edit-svg|save> [dir]")
         return await cmdAssetStudio(sub, { ...values, root: root(dir), cwd }, out, err)
+      }
+      case "providers": {
+        upTo(rest, 0, "providers [--json]")
+        return await cmdProviders({ json: values.json }, out)
+      }
+      case "audio": {
+        const [sub, ...args] = rest
+        if (sub === "providers") {
+          upTo(args, 1, "audio providers [--json]")
+          return await cmdAudio(sub, { ...values, root: root(args[0]) }, out, err)
+        }
+        if (sub === "generate") {
+          const [first, second] = upTo(args, 2, 'audio generate <prompt> [dir] --kind sfx --out <path>')
+          const prompt = values.prompt ?? first
+          const dir = values.prompt !== undefined ? first : second
+          return await cmdAudio(sub, { ...values, prompt, root: root(dir) }, out, err)
+        }
+        return await cmdAudio(sub, { ...values, root: root(args[0]) }, out, err)
       }
       default:
         err.line(`river: unknown command "${cmd}"`)

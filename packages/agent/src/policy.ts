@@ -140,6 +140,8 @@ export function summarizeToolCall(tool: string, input: Record<string, unknown>):
       return `Create story ${file ?? "?"}${str(input, "title") ? ` ("${str(input, "title")}")` : ""}`
     case "brief_edit":
       return `Update brief (${BRIEF_FILE})${str(input, "section") ? ` [${str(input, "section")}]` : ""}`
+    case "audio_generate":
+      return `Generate ${str(input, "kind") ?? "sfx"} audio -> ${str(input, "outFile", "out") ?? "?"}`
     default:
       return `${tool}${file ? ` ${file}` : ""}`
   }

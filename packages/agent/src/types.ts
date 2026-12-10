@@ -151,6 +151,7 @@ export const READ_TOOLS = [
   "story_pacing",
   "story_simulate",
   "asset_studio_list",
+  "audio_providers",
 ] as const
 
 export const WRITE_TOOLS = [
@@ -189,6 +190,7 @@ export const WRITE_TOOLS = [
   "manifest_edit",
   "story_create",
   "brief_edit",
+  "audio_generate",
 ] as const
 
 export type RiverToolName = (typeof READ_TOOLS)[number] | (typeof WRITE_TOOLS)[number]
@@ -222,6 +224,7 @@ export const MODE_TOOLS: Record<AgentMode, readonly RiverToolName[]> = {
     "asset_studio_generate",
     "asset_studio_edit_svg",
     "asset_studio_save",
+    "audio_generate",
   ],
   concept: [...READ_TOOLS, "concept_write"],
   writer: [...READ_TOOLS, "writing_write"],
