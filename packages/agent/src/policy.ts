@@ -142,6 +142,11 @@ export function summarizeToolCall(tool: string, input: Record<string, unknown>):
       return `Update brief (${BRIEF_FILE})${str(input, "section") ? ` [${str(input, "section")}]` : ""}`
     case "audio_generate":
       return `Generate ${str(input, "kind") ?? "sfx"} audio -> ${str(input, "outFile", "out") ?? "?"}`
+    case "runtime_probe": {
+      const scene = str(input, "scene") ?? "?"
+      const n = Array.isArray(input.steps) ? input.steps.length : 0
+      return `Probe Godot scene ${scene} (${n} step${n === 1 ? "" : "s"})`
+    }
     default:
       return `${tool}${file ? ` ${file}` : ""}`
   }

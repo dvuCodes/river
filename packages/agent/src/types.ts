@@ -152,6 +152,8 @@ export const READ_TOOLS = [
   "story_simulate",
   "asset_studio_list",
   "audio_providers",
+  "scene_inspect",
+  "game_check",
 ] as const
 
 export const WRITE_TOOLS = [
@@ -191,6 +193,7 @@ export const WRITE_TOOLS = [
   "story_create",
   "brief_edit",
   "audio_generate",
+  "runtime_probe",
 ] as const
 
 export type RiverToolName = (typeof READ_TOOLS)[number] | (typeof WRITE_TOOLS)[number]
@@ -203,7 +206,7 @@ export type RiverToolName = (typeof READ_TOOLS)[number] | (typeof WRITE_TOOLS)[n
 export const MODE_TOOLS: Record<AgentMode, readonly RiverToolName[]> = {
   story: [...READ_TOOLS, "story_write_passage", "story_add_passage", "story_rename_passage", "story_delete_passage", "story_batch_edit", "voice_note", "game_export"],
   plan: [...READ_TOOLS, "review_reply", "plan_save"],
-  implement: [...READ_TOOLS, "implement_edit", "frames_capture", "plan_mark_implemented", "review_reply", "game_export"],
+  implement: [...READ_TOOLS, "implement_edit", "frames_capture", "runtime_probe", "plan_mark_implemented", "review_reply", "game_export"],
   build: [
     ...READ_TOOLS,
     "story_write_passage",
@@ -221,6 +224,7 @@ export const MODE_TOOLS: Record<AgentMode, readonly RiverToolName[]> = {
     "brief_edit",
     "game_export",
     "frames_capture",
+    "runtime_probe",
     "asset_studio_generate",
     "asset_studio_edit_svg",
     "asset_studio_save",

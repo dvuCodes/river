@@ -52,6 +52,9 @@ describe("build mode policy, prompts, and checkpointing", () => {
       "brief_edit",
       "game_export",
       "frames_capture",
+      "runtime_probe",
+      "scene_inspect",
+      "game_check",
       "asset_studio_list",
       "asset_studio_generate",
       "asset_studio_edit_svg",
@@ -64,6 +67,12 @@ describe("build mode policy, prompts, and checkpointing", () => {
     expect(SYSTEM_PROMPTS.build).toContain("Mode: build.")
     expect(SYSTEM_PROMPTS.build).toContain("file_create")
     expect(SYSTEM_PROMPTS.build).toContain("state_schema_edit")
+    expect(SYSTEM_PROMPTS.build).toContain("scene_inspect")
+    expect(SYSTEM_PROMPTS.build).toContain("game_check")
+    expect(SYSTEM_PROMPTS.build).toContain("runtime_probe")
+    expect(SYSTEM_PROMPTS.implement).toContain("scene_inspect")
+    expect(SYSTEM_PROMPTS.implement).toContain("game_check")
+    expect(SYSTEM_PROMPTS.implement).toContain("runtime_probe")
     expect(SYSTEM_PROMPTS.implement).toMatch(/inspect the captured frames/i)
   })
 

@@ -251,4 +251,42 @@ describe("canUseTool policy", () => {
       expect(onPermission).not.toHaveBeenCalled()
     }
   })
+
+  it("auto-allows scene_inspect and game_check, and requires approval for runtime_probe in build and implement modes", async () => {
+    expect(summarizeToolCall("runtime_probe", { scene: "res://scenes/main.tscn", steps: [{ op: "snapshot" }] })).toBe(
+      "Probe Godot scene res://scenes/main.tscn (1 step)",
+    )
+    expect(
+      summarizeToolCall("runtime_probe", {
+        scene: "res://scenes/main.tscn",
+        steps: [{ op: "wait_frames", count: 2 }, { op: "snapshot" }],
+      }),
+    ).toBe("Probe Godot scene res://scenes/main.tscn (2 steps)")
+
+    const readPerm = vi.fn()
+    const planCan = createCanUseTool({ mode: "plan", project, onPermission: readPerm })
+    expect((await planCan("mcp__river__scene_inspect", {}, opts("r_ins"))).behavior).toBe("allow")
+    expect((await planCan("mcp__river__game_check", {}, opts("r_chk"))).behavior).toBe("allow")
+    expect(readPerm).not.toHaveBeenCalled()
+
+    for (const mode of ["build", "implement"] as const) {
+      const { seen, onPermission } = recorder()
+      const can = createCanUseTool({ mode, project, ...(mode === "implement" ? { plan: plan() } : {}), onPermission })
+      const input = { scene: "res://scenes/main.tscn", steps: [{ op: "snapshot", label: "init" }] }
+      const res = await can("mcp__river__runtime_probe", input, opts("toolu_probe"))
+      expect(res.behavior).toBe("allow")
+      expect(seen).toHaveLength(1)
+      expect(seen[0]).toMatchObject({
+        tool: "runtime_probe",
+        summary: "Probe Godot scene res://scenes/main.tscn (1 step)",
+      })
+    }
+
+    for (const mode of ["story", "plan", "concept", "writer"] as const) {
+      const onPermission = vi.fn()
+      const can = createCanUseTool({ mode, project, onPermission })
+      expect((await can("mcp__river__runtime_probe", { scene: "res://scenes/main.tscn", steps: [] }, opts())).behavior).toBe("deny")
+      expect(onPermission).not.toHaveBeenCalled()
+    }
+  })
 })
