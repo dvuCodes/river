@@ -21,6 +21,7 @@ import type {
 export const GEMINI_DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com"
 export const GEMINI_DEFAULT_API_REVISION = "2026-05-20"
 const DEFAULT_TIMEOUT_MS = 120_000
+const DEFAULT_SVG_TIMEOUT_MS = 300_000
 
 export const GEMINI_PROVIDER_INFO: ImageProviderInfo = {
   id: "gemini",
@@ -124,25 +125,42 @@ function decodeImageData(rawData: string, hintMime?: string): { bytes: Uint8Arra
   return { bytes: rawBytes, mimeType: parsed.mimeType, w: parsed.w, h: parsed.h }
 }
 
-function extractInteractionsBlocks(root: JsonRecord): { imageData?: string; imageMime?: string; texts: string[] } {
-  let imageData: string | undefined
-  let imageMime: string | undefined
+function isSvgCandidate(data: string, mime?: string): boolean {
+  if (mime?.toLowerCase().includes("svg")) return true
+  const trimmed = data.trim()
+  if (/^data:image\/svg\+xml/i.test(trimmed) || isSvgMarkup(trimmed)) return true
+  // Sniff base64-encoded SVG when the API omits mime_type.
+  if (!mime && /^[A-Za-z0-9+/=\r\n]{16,}$/.test(trimmed.slice(0, 64))) {
+    const head = Buffer.from(trimmed.slice(0, 64), "base64").toString("utf8").trimStart()
+    if (/^<(?:svg|\?xml)\b/i.test(head)) return true
+  }
+  return false
+}
+
+function extractInteractionsBlocks(
+  root: JsonRecord,
+  preferSvg = false,
+): { imageData?: string; imageMime?: string; texts: string[] } {
+  const candidates: { data: string; mime?: string }[] = []
   const texts: string[] = []
   const takeMedia = (media: unknown) => {
-    if (!isRecord(media) || imageData) return
+    if (!isRecord(media)) return
     if (typeof media.data === "string" && media.data.trim()) {
-      imageData = media.data
-      if (typeof media.mime_type === "string") imageMime = media.mime_type
-      else if (typeof media.mimeType === "string") imageMime = media.mimeType
+      const mime =
+        typeof media.mime_type === "string"
+          ? media.mime_type
+          : typeof media.mimeType === "string"
+            ? media.mimeType
+            : undefined
+      candidates.push({ data: media.data, mime })
     }
   }
   const takeBlock = (block: unknown) => {
     if (!isRecord(block)) return
     const type = typeof block.type === "string" ? block.type.toLowerCase() : ""
     const mime = typeof block.mime_type === "string" ? block.mime_type : typeof block.mimeType === "string" ? block.mimeType : undefined
-    if ((type === "image" || type === "svg" || mime?.toLowerCase() === "image/svg+xml") && typeof block.data === "string" && !imageData) {
-      imageData = block.data
-      imageMime = mime
+    if ((type === "image" || type === "svg" || mime?.toLowerCase() === "image/svg+xml") && typeof block.data === "string" && block.data.trim()) {
+      candidates.push({ data: block.data, mime })
     }
     if (type === "text" && typeof block.text === "string" && block.text.trim()) texts.push(block.text.trim())
   }
@@ -161,21 +179,41 @@ function extractInteractionsBlocks(root: JsonRecord): { imageData?: string; imag
       }
     }
   }
-  if (!imageData) {
+
+  let chosen: { data: string; mime?: string } | undefined
+  if (preferSvg) {
+    chosen = candidates.find((c) => isSvgCandidate(c.data, c.mime))
+    if (!chosen) {
+      for (const t of texts) {
+        const svg = extractRawSvg(t)
+        if (svg) {
+          chosen = { data: svg, mime: "image/svg+xml" }
+          break
+        }
+      }
+    }
+  }
+  if (!chosen) {
+    chosen = candidates[0]
+  }
+  if (!chosen) {
     for (const t of texts) {
       const svg = extractRawSvg(t)
       if (svg) {
-        imageData = svg
-        imageMime = "image/svg+xml"
+        chosen = { data: svg, mime: "image/svg+xml" }
         break
       }
     }
   }
-  return { imageData, imageMime, texts }
+  return { imageData: chosen?.data, imageMime: chosen?.mime, texts }
 }
 
 /** Parse a Gemini v1beta/interactions JSON payload into verified image bytes and dimensions. */
-export function parseGeminiInteractionsResponse(raw: unknown, model: string): Omit<ImageGenerateOutput, "provider"> {
+export function parseGeminiInteractionsResponse(
+  raw: unknown,
+  model: string,
+  preferSvg = false,
+): Omit<ImageGenerateOutput, "provider"> {
   if (!isRecord(raw)) throw new Error("Google Gemini returned an unexpected non-object response.")
   if (isRecord(raw.error)) {
     const msg = typeof raw.error.message === "string" ? raw.error.message : JSON.stringify(raw.error)
@@ -188,7 +226,7 @@ export function parseGeminiInteractionsResponse(raw: unknown, model: string): Om
     throw new Error(`Google Gemini interaction ${status}: ${sanitizeMessage(errText)}`)
   }
   const interactionId = typeof root.id === "string" && root.id ? root.id : undefined
-  const { imageData, imageMime, texts } = extractInteractionsBlocks(root)
+  const { imageData, imageMime, texts } = extractInteractionsBlocks(root, preferSvg)
   if (!imageData) {
     throw new Error("Google Gemini interaction completed without returning an image output.")
   }
@@ -206,7 +244,11 @@ export function parseGeminiInteractionsResponse(raw: unknown, model: string): Om
 }
 
 /** Parse a Gemini v1beta/models/<model>:generateContent JSON payload into verified image bytes and dimensions. */
-export function parseGeminiGenerateContentResponse(raw: unknown, model: string): Omit<ImageGenerateOutput, "provider"> {
+export function parseGeminiGenerateContentResponse(
+  raw: unknown,
+  model: string,
+  preferSvg = false,
+): Omit<ImageGenerateOutput, "provider"> {
   if (!isRecord(raw)) throw new Error("Google Gemini returned an unexpected non-object response.")
   if (isRecord(raw.error)) {
     const msg = typeof raw.error.message === "string" ? raw.error.message : JSON.stringify(raw.error)
@@ -218,33 +260,45 @@ export function parseGeminiGenerateContentResponse(raw: unknown, model: string):
   const finish = typeof first.finishReason === "string" ? first.finishReason : undefined
   const content = isRecord(first.content) ? first.content : undefined
   const parts = content && Array.isArray(content.parts) ? content.parts : []
-  let imageData: string | undefined
-  let imageMime: string | undefined
+  const mediaCandidates: { data: string; mime?: string }[] = []
   const texts: string[] = []
   for (const part of parts) {
     if (!isRecord(part)) continue
     const inline = isRecord(part.inlineData) ? part.inlineData : isRecord(part.inline_data) ? part.inline_data : undefined
-    if (inline && typeof inline.data === "string" && !imageData) {
-      imageData = inline.data
-      imageMime = typeof inline.mimeType === "string" ? inline.mimeType : typeof inline.mime_type === "string" ? inline.mime_type : undefined
+    if (inline && typeof inline.data === "string" && inline.data.trim()) {
+      const mime = typeof inline.mimeType === "string" ? inline.mimeType : typeof inline.mime_type === "string" ? inline.mime_type : undefined
+      mediaCandidates.push({ data: inline.data, mime })
     }
     if (typeof part.text === "string" && part.text.trim()) texts.push(part.text.trim())
   }
-  if (!imageData) {
+  let chosen: { data: string; mime?: string } | undefined
+  if (preferSvg) {
+    chosen = mediaCandidates.find((c) => isSvgCandidate(c.data, c.mime))
+    if (!chosen) {
+      for (const t of texts) {
+        const svg = extractRawSvg(t)
+        if (svg) {
+          chosen = { data: svg, mime: "image/svg+xml" }
+          break
+        }
+      }
+    }
+  }
+  if (!chosen) chosen = mediaCandidates[0]
+  if (!chosen) {
     for (const t of texts) {
       const svg = extractRawSvg(t)
       if (svg) {
-        imageData = svg
-        imageMime = "image/svg+xml"
+        chosen = { data: svg, mime: "image/svg+xml" }
         break
       }
     }
   }
-  if (!imageData) {
+  if (!chosen) {
     const why = finish && finish !== "STOP" ? ` (finishReason: ${finish})` : ""
     throw new Error(`Google Gemini did not return an image${why}.`)
   }
-  const decoded = decodeImageData(imageData, imageMime)
+  const decoded = decodeImageData(chosen.data, chosen.mime)
   const text = texts.join("\n").trim()
   return {
     bytes: decoded.bytes,
@@ -262,7 +316,7 @@ function buildInteractionsRequest(req: ImageGenerateInput, model: string, apiKey
   if (req.background === "transparent" && mimeType === "image/jpeg") {
     throw new Error("Transparent background requires image/png, image/webp, or image/svg+xml (JPEG does not support alpha transparency).")
   }
-  const isSvg = mimeType === "image/svg+xml"
+  const isSvg = mimeType === "image/svg+xml" || Boolean(req.svgLayers)
   const input: JsonRecord[] = [
     ...(req.references ?? []).map((ref) => ({
       type: "image",
@@ -271,18 +325,22 @@ function buildInteractionsRequest(req: ImageGenerateInput, model: string, apiKey
     })),
     { type: "text", text: textPrompt },
   ]
+  // Gemini Interactions API only accepts "image/png" or "image/jpeg" for response_format.mime_type.
+  // Layered SVG output is requested via generation_config.image_config.task = "svg_layering"
+  // with response_modalities = ["text", "image"].
+  const rasterMime = !isSvg && (mimeType === "image/png" || mimeType === "image/jpeg") ? mimeType : undefined
   const responseFormat: JsonRecord = {
     type: "image",
-    mime_type: mimeType,
+    ...(rasterMime ? { mime_type: rasterMime } : {}),
     aspect_ratio: req.aspectRatio ?? "1:1",
     image_size: req.size ?? "1K",
-    ...(req.background ? { background: req.background } : {}),
-    ...(isSvg ? { svg_options: { layering: "grouped", preserve_text: true } } : {}),
+    ...(req.background && (!isSvg || req.background !== "auto") ? { background: req.background } : {}),
   }
   const body: JsonRecord = {
     model,
     input,
-    response_modalities: ["image"],
+    response_modalities: isSvg ? ["text", "image"] : ["image"],
+    ...(isSvg ? { generation_config: { image_config: { task: "svg_layering" } } } : {}),
     response_format: responseFormat,
     ...(req.previousInteractionId ? { previous_interaction_id: req.previousInteractionId } : {}),
   }
@@ -298,6 +356,7 @@ function buildInteractionsRequest(req: ImageGenerateInput, model: string, apiKey
 }
 
 function buildGenerateContentRequest(req: ImageGenerateInput, model: string, apiKey: string, baseUrl: string) {
+  const isSvg = req.mimeType === "image/svg+xml" || Boolean(req.svgLayers)
   const parts: JsonRecord[] = [
     ...(req.references ?? []).map((ref) => ({
       inlineData: { mimeType: ref.mimeType, data: Buffer.from(ref.bytes).toString("base64") },
@@ -312,6 +371,7 @@ function buildGenerateContentRequest(req: ImageGenerateInput, model: string, api
       imageConfig: {
         aspectRatio: req.aspectRatio ?? "1:1",
         imageSize: req.size ?? "1K",
+        ...(isSvg ? { task: "svg_layering" } : {}),
       },
     },
   }
@@ -338,13 +398,17 @@ function extractApiError(bodyText: string, apiKey: string): string {
 }
 
 function mapHttpError(status: number, bodyText: string, apiKey: string): Error {
+  const detail = extractApiError(bodyText, apiKey)
   if (status === 401 || status === 403) {
-    return new Error(`Google Gemini rejected the API key (HTTP ${status}). Check your key in Settings or GEMINI_API_KEY.`)
+    return new Error(
+      `Google Gemini rejected the API key (HTTP ${status}). Check your key in Settings or GEMINI_API_KEY.${detail ? ` (${detail})` : ""}`,
+    )
   }
   if (status === 429) {
-    return new Error("Google Gemini rate limit exceeded (HTTP 429). Wait a moment and try again.")
+    return new Error(
+      `Google Gemini rate limit exceeded (HTTP 429). Wait a moment and try again.${detail ? ` (${detail})` : ""}`,
+    )
   }
-  const detail = extractApiError(bodyText, apiKey)
   return new Error(`Google Gemini request failed (HTTP ${status})${detail ? `: ${detail}` : ""}`)
 }
 
@@ -358,12 +422,13 @@ export const geminiImageProvider: ImageProvider = {
     const model = req.model?.trim() || GEMINI_PROVIDER_INFO.defaultModel
     const baseUrl = normalizeBaseUrl(auth.baseUrl)
     const mode = resolveGeminiApiMode(model, auth.apiMode)
+    const isSvg = req.mimeType === "image/svg+xml" || Boolean(req.svgLayers)
     const built =
       mode === "interactions"
         ? buildInteractionsRequest(req, model, apiKey, baseUrl, auth.apiRevision)
         : buildGenerateContentRequest(req, model, apiKey, baseUrl)
 
-    const timeoutMs = opts?.timeoutMs ?? DEFAULT_TIMEOUT_MS
+    const timeoutMs = opts?.timeoutMs ?? (isSvg ? DEFAULT_SVG_TIMEOUT_MS : DEFAULT_TIMEOUT_MS)
     const timeoutSignal = AbortSignal.timeout(timeoutMs)
     const signal = opts?.signal ? AbortSignal.any([opts.signal, timeoutSignal]) : timeoutSignal
     const fetchFn = opts?.fetch ?? globalThis.fetch
@@ -392,7 +457,10 @@ export const geminiImageProvider: ImageProvider = {
     } catch {
       throw new Error("Google Gemini returned invalid JSON.")
     }
-    const result = mode === "interactions" ? parseGeminiInteractionsResponse(parsedJson, model) : parseGeminiGenerateContentResponse(parsedJson, model)
+    const result =
+      mode === "interactions"
+        ? parseGeminiInteractionsResponse(parsedJson, model, isSvg)
+        : parseGeminiGenerateContentResponse(parsedJson, model, isSvg)
     return { ...result, provider: GEMINI_PROVIDER_INFO.id }
   },
 }

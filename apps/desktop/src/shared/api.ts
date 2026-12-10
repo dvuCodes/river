@@ -577,6 +577,9 @@ export interface RiverApi {
   assetStudioDelete(sessionId: string): Promise<void>
   assetStudioPickReference(): Promise<string | null>
   assetStudioProjectFiles(): Promise<ProjectAssetFileDTO[]>
+  assetStudioSaveFiles(files: { relPath: string; bytes: Uint8Array }[], opts?: { overwrite?: boolean }): Promise<{ files: string[] }>
+  assetStudioStageReference(bytes: Uint8Array, name?: string): Promise<string>
+  assetStudioPinFile(board: string, relPath: string, caption?: string): Promise<CardDTO>
   // image generation settings
   imageGenStatus(): Promise<ImageGenStatus>
   setImageGenPrefs(prefs: ImageGenPrefsInput): Promise<ImageGenStatus>

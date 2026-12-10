@@ -255,13 +255,13 @@ describe("image provider registry and Gemini Nano Banana 3", () => {
       generateImage({ prompt: "x" }, { apiKey: secret, baseUrl }, {
         fetch: (url, init) => fetch(url, { ...init, headers: { ...(init?.headers as Record<string, string>), "x-fail": "401" } }),
       }),
-    ).rejects.toThrow(/rejected the API key \(HTTP 401\)/)
+    ).rejects.toThrow(/rejected the API key \(HTTP 401\).*\[redacted\]/)
 
     await expect(
       generateImage({ prompt: "x" }, { apiKey: secret, baseUrl }, {
         fetch: (url, init) => fetch(url, { ...init, headers: { ...(init?.headers as Record<string, string>), "x-fail": "429" } }),
       }),
-    ).rejects.toThrow(/rate limit exceeded \(HTTP 429\)/)
+    ).rejects.toThrow(/rate limit exceeded \(HTTP 429\).*Quota exceeded/)
 
     let leaked = false
     try {
@@ -344,8 +344,9 @@ describe("image provider registry and Gemini Nano Banana 3", () => {
     })
   })
 
-  it("requests grouped SVG layers with svg_options and sanitizes returned SVG markup", async () => {
+  it("requests SVG layering via generation_config.image_config.task without invalid response_format.mime_type and prefers SVG over companion PNG", async () => {
     const rawSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 256"><script>alert(1)</script><g id="fighter"><rect width="64" height="64" fill="#00f5d4" onclick="x()"/></g><g id="label"><text font-family="Orbitron" fill="#ffffff">HERO</text></g></svg>`
+    const previewPng = makePngBytes(512, 256)
     const { baseUrl, requests } = await startStubServer((_req, res) => {
       res.writeHead(200, { "Content-Type": "application/json" })
       res.end(
@@ -353,7 +354,15 @@ describe("image provider registry and Gemini Nano Banana 3", () => {
           interaction: {
             id: "int_svg_1",
             status: "completed",
-            output_media: { mime_type: "image/svg+xml", data: rawSvg },
+            steps: [
+              {
+                type: "model_output",
+                content: [
+                  { type: "image", mime_type: "image/png", data: previewPng.toString("base64") },
+                  { type: "image", mime_type: "image/svg+xml", data: Buffer.from(rawSvg, "utf8").toString("base64") },
+                ],
+              },
+            ],
           },
         }),
       )
@@ -380,14 +389,48 @@ describe("image provider registry and Gemini Nano Banana 3", () => {
     expect(decoded).toContain('<g id="fighter">')
     expect(decoded).toContain("HERO")
 
+    expect(requests[0]?.body.response_modalities).toEqual(["text", "image"])
+    expect(requests[0]?.body.generation_config).toEqual({
+      image_config: { task: "svg_layering" },
+    })
     expect(requests[0]?.body.response_format).toEqual({
       type: "image",
-      mime_type: "image/svg+xml",
       aspect_ratio: "16:9",
       image_size: "1K",
       background: "transparent",
-      svg_options: { layering: "grouped", preserve_text: true },
     })
+    expect((requests[0]?.body.response_format as Record<string, unknown>).mime_type).toBeUndefined()
+
+    // Base64 SVG without mime_type is still preferred over companion PNG when preferSvg is true
+    const parsedNoMime = parseGeminiInteractionsResponse(
+      {
+        id: "int_svg_2",
+        status: "completed",
+        outputs: [
+          { type: "image", mime_type: "image/png", data: previewPng.toString("base64") },
+          { type: "image", data: Buffer.from(rawSvg, "utf8").toString("base64") },
+        ],
+      },
+      "gemini-nano-banana-3",
+      true,
+    )
+    expect(parsedNoMime.mimeType).toBe("image/svg+xml")
+  })
+
+  it("omits unsupported image/webp from response_format.mime_type", async () => {
+    const png = makePngBytes(64, 64)
+    const { baseUrl, requests } = await startStubServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" })
+      res.end(
+        JSON.stringify({
+          id: "int_webp_1",
+          status: "completed",
+          output_image: { mime_type: "image/png", data: png.toString("base64") },
+        }),
+      )
+    })
+    await generateImage({ prompt: "WebP test", mimeType: "image/webp" }, { apiKey: "test-key", baseUrl })
+    expect((requests[0]?.body.response_format as Record<string, unknown>).mime_type).toBeUndefined()
   })
 
   it("includes category, color/font controls, adaptive scene effects, and multi-turn lock in prompts", () => {

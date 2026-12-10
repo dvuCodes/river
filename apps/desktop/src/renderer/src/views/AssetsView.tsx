@@ -8,7 +8,16 @@ import type {
   SceneReflectionMode,
   SceneShadowMode,
 } from "@river/core"
-import { useCallback, useEffect, useMemo, useState } from "react"
+import {
+  buildSpriteAtlasJson,
+  defaultMergeGap,
+  detectSpritesFromRgba,
+  mergeSpriteRects,
+  sanitizeSpriteName,
+  sliceGridSprites,
+  type SpriteRect,
+} from "@river/core/sprite-slicer"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   ASSET_CATEGORIES,
   ASSET_OUTPUT_FORMATS,
@@ -24,6 +33,15 @@ import {
   type ProjectAssetFileDTO,
   type StudioGenerateInput,
 } from "../../../shared/api"
+import {
+  cropSpriteToPngBytes,
+  loadRasterImage,
+  packUniformStripToPngBytes,
+  renderSpriteThumbDataUrl,
+  type LoadedRaster,
+} from "../components/spriteCanvas"
+import { SpriteSlicerPanel, type SpriteAutoParams, type SpriteGridParams } from "../components/SpriteSlicerPanel"
+import { SpriteStageOverlay } from "../components/SpriteStageOverlay"
 import { SvgLayerEditor } from "../components/SvgLayerEditor"
 import { modelLabel } from "../models"
 import { cx, errorText, shortTime, useSmokeReady } from "../util"
@@ -172,7 +190,7 @@ export function AssetsView(props: {
   const [projectFiles, setProjectFiles] = useState<ProjectAssetFileDTO[]>([])
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null)
-  const [inspectorTab, setInspectorTab] = useState<"controls" | "svg">("controls")
+  const [inspectorTab, setInspectorTab] = useState<"controls" | "sprites" | "svg">("controls")
   const [loadingList, setLoadingList] = useState(true)
 
   // Generation controls
@@ -209,6 +227,32 @@ export function AssetsView(props: {
 
   // Live SVG editor draft
   const [svgDraft, setSvgDraft] = useState<string | null>(null)
+
+  // Sprite slicer & individual sprite selection
+  const stageCanvasRef = useRef<HTMLDivElement | null>(null)
+  const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 })
+  const [raster, setRaster] = useState<LoadedRaster | null>(null)
+  const [sprites, setSprites] = useState<SpriteRect[]>([])
+  const [selectedSpriteIds, setSelectedSpriteIds] = useState<Set<string>>(() => new Set())
+  const [showSpriteOverlay, setShowSpriteOverlay] = useState(false)
+  const [drawSpriteMode, setDrawSpriteMode] = useState(false)
+  const [isolateSelected, setIsolateSelected] = useState(false)
+  const [sliceMode, setSliceMode] = useState<"auto" | "grid">("auto")
+  const [autoSliceParams, setAutoSliceParams] = useState<SpriteAutoParams>({
+    mergeGap: 16,
+    minSize: 16,
+    padding: 0,
+    keyCornerBg: false,
+  })
+  const [gridSliceParams, setGridSliceParams] = useState<SpriteGridParams>({
+    cols: 3,
+    rows: 1,
+    skipEmpty: true,
+    trimCells: false,
+  })
+  const [spriteExportDir, setSpriteExportDir] = useState("")
+  const [spriteIncludeAtlas, setSpriteIncludeAtlas] = useState(true)
+  const [slicingBusy, setSlicingBusy] = useState(false)
 
   // Status & errors
   const [generating, setGenerating] = useState(false)
@@ -267,6 +311,268 @@ export function AssetsView(props: {
 
   const isSvgTurn = activeTurn?.mimeType === "image/svg+xml"
   const svgDirty = Boolean(isSvgTurn && svgDraft !== null && activeTurn?.svg !== undefined && svgDraft !== activeTurn.svg)
+
+  useEffect(() => {
+    const el = stageCanvasRef.current
+    if (!el) return
+    const update = () => setStageSize({ w: el.clientWidth, h: el.clientHeight })
+    update()
+    const ro = new ResizeObserver(update)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
+  // Load raster RGBA pixels and auto-detect individual sprites whenever the active raster turn changes.
+  useEffect(() => {
+    if (!activeTurn || activeTurn.mimeType === "image/svg+xml") {
+      setRaster(null)
+      setSprites([])
+      setSelectedSpriteIds(new Set())
+      setShowSpriteOverlay(false)
+      setDrawSpriteMode(false)
+      setIsolateSelected(false)
+      return
+    }
+    let cancelled = false
+    const dir = imageStatus?.defaults.targetDir ?? DEFAULT_ASSETS_DIR
+    const slug =
+      (activeSession?.title ?? "sprites")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .slice(0, 36) || "sprites"
+    setSpriteExportDir(`${dir}/${slug}`)
+    setRaster(null)
+    setSprites([])
+    setSelectedSpriteIds(new Set())
+    setShowSpriteOverlay(false)
+    setIsolateSelected(false)
+    setDrawSpriteMode(false)
+
+    void loadRasterImage(activeTurn.url)
+      .then((loaded) => {
+        if (cancelled) return
+        setRaster(loaded)
+        const suggestedGap = defaultMergeGap(loaded.width, loaded.height)
+        const suggestedMin = Math.max(10, Math.min(24, Math.round(Math.min(loaded.width, loaded.height) * 0.02)))
+        const nextAuto: SpriteAutoParams = {
+          mergeGap: suggestedGap,
+          minSize: suggestedMin,
+          padding: 0,
+          keyCornerBg: false,
+        }
+        setAutoSliceParams(nextAuto)
+        setSliceMode("auto")
+        const detected = detectSpritesFromRgba(loaded.rgba, loaded.width, loaded.height, nextAuto)
+        setSprites(detected)
+        setSelectedSpriteIds(new Set(detected.map((s) => s.id)))
+        // Auto-reveal interactive boxes when a sheet contains 2+ individual sprites.
+        setShowSpriteOverlay(detected.length >= 2)
+      })
+      .catch(() => {
+        if (cancelled) return
+        setRaster(null)
+        setSprites([])
+        setSelectedSpriteIds(new Set())
+        setShowSpriteOverlay(false)
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [activeTurn?.id, activeTurn?.url, activeTurn?.mimeType, activeSession?.title, imageStatus?.defaults.targetDir])
+
+  const runSpriteDetection = useCallback(
+    (
+      mode: "auto" | "grid",
+      autoP: SpriteAutoParams,
+      gridP: SpriteGridParams,
+    ) => {
+      if (!raster) return
+      const next =
+        mode === "auto"
+          ? detectSpritesFromRgba(raster.rgba, raster.width, raster.height, autoP)
+          : sliceGridSprites(raster.width, raster.height, gridP.cols, gridP.rows, {
+              rgba: raster.rgba,
+              skipEmpty: gridP.skipEmpty,
+              trimCells: gridP.trimCells,
+            })
+      setSprites(next)
+      setSelectedSpriteIds(new Set(next.map((s) => s.id)))
+      setIsolateSelected(false)
+      setShowSpriteOverlay(true)
+    },
+    [raster],
+  )
+
+  const handleSelectSprite = useCallback((id: string, additive: boolean) => {
+    setSelectedSpriteIds((prev) => {
+      const next = new Set(additive ? prev : [])
+      if (additive && next.has(id)) next.delete(id)
+      else next.add(id)
+      if (next.size !== 1) setIsolateSelected(false)
+      return next
+    })
+  }, [])
+
+  const handleCreateSpriteBox = useCallback(
+    (rect: { x: number; y: number; w: number; h: number }) => {
+      const idx = sprites.length + 1
+      const id = `sprite_${Date.now()}_${idx}`
+      const created: SpriteRect = {
+        id,
+        name: `sprite_${String(idx).padStart(2, "0")}`,
+        ...rect,
+      }
+      setSprites((prev) => [...prev, created])
+      setSelectedSpriteIds(new Set([id]))
+      setDrawSpriteMode(false)
+      setShowSpriteOverlay(true)
+      setInspectorTab("sprites")
+    },
+    [sprites.length],
+  )
+
+  const handleUpdateSpriteRect = useCallback(
+    (id: string, patch: Partial<Pick<SpriteRect, "x" | "y" | "w" | "h">>) => {
+      if (!raster) return
+      setSprites((prev) =>
+        prev.map((s) => {
+          if (s.id !== id) return s
+          const x = Math.max(0, Math.min(raster.width - 1, Math.round(patch.x ?? s.x)))
+          const y = Math.max(0, Math.min(raster.height - 1, Math.round(patch.y ?? s.y)))
+          const w = Math.max(1, Math.min(raster.width - x, Math.round(patch.w ?? s.w)))
+          const h = Math.max(1, Math.min(raster.height - y, Math.round(patch.h ?? s.h)))
+          return { ...s, x, y, w, h }
+        }),
+      )
+    },
+    [raster],
+  )
+
+  const handleMergeSelectedSprites = useCallback(() => {
+    const res = mergeSpriteRects(sprites, selectedSpriteIds)
+    if (!res.mergedId) return
+    setSprites(res.rects)
+    setSelectedSpriteIds(new Set([res.mergedId]))
+    setNote("Merged selected boxes into one sprite.")
+  }, [sprites, selectedSpriteIds])
+
+  const exportSelectedSprites = async () => {
+    if (!raster || slicingBusy) return
+    const chosen = sprites.filter((s) => selectedSpriteIds.has(s.id))
+    if (chosen.length === 0) return
+    const dir = spriteExportDir.trim().replace(/\\/g, "/").replace(/\/+$/, "")
+    if (!dir) return
+    setErr(null)
+    setNote(null)
+    setSlicingBusy(true)
+    try {
+      const files: { relPath: string; bytes: Uint8Array }[] = []
+      const usedNames = new Set<string>()
+      const namedChosen: SpriteRect[] = []
+      for (let i = 0; i < chosen.length; i++) {
+        const sp = chosen[i]!
+        const base = sanitizeSpriteName(sp.name, `sprite_${i + 1}`)
+        let name = base
+        let n = 2
+        while (usedNames.has(name)) name = `${base}_${n++}`
+        usedNames.add(name)
+        const bytes = await cropSpriteToPngBytes(raster.img, sp)
+        files.push({ relPath: `${dir}/${name}.png`, bytes })
+        namedChosen.push({ ...sp, name })
+      }
+      if (spriteIncludeAtlas) {
+        const atlasText = buildSpriteAtlasJson(activeTurn?.file ?? "sheet.png", raster.width, raster.height, namedChosen)
+        files.push({ relPath: `${dir}/atlas.json`, bytes: new TextEncoder().encode(atlasText) })
+      }
+      const res = await window.river.assetStudioSaveFiles(files, { overwrite: overwriteExport })
+      setProjectFiles(await window.river.assetStudioProjectFiles())
+      setNote(`Saved ${chosen.length} individual sprite PNG${chosen.length === 1 ? "" : "s"}${spriteIncludeAtlas ? " + atlas.json" : ""} to ${dir}/ (${res.files.length} files).`)
+    } catch (e) {
+      setErr(errorText(e))
+    } finally {
+      setSlicingBusy(false)
+    }
+  }
+
+  const exportUniformStrip = async () => {
+    if (!raster || slicingBusy) return
+    const chosen = sprites.filter((s) => selectedSpriteIds.has(s.id))
+    if (chosen.length < 2) return
+    const dir = spriteExportDir.trim().replace(/\\/g, "/").replace(/\/+$/, "")
+    if (!dir) return
+    setErr(null)
+    setNote(null)
+    setSlicingBusy(true)
+    try {
+      const packed = await packUniformStripToPngBytes(raster.img, chosen, 2)
+      const slug = sanitizeSpriteName(activeSession?.title ?? "strip", "strip")
+      const relPath = `${dir}/${slug}_strip_${chosen.length}f.png`
+      await window.river.assetStudioSaveFiles([{ relPath, bytes: packed.bytes }], { overwrite: overwriteExport })
+      setProjectFiles(await window.river.assetStudioProjectFiles())
+      setNote(`Saved uniform Godot strip (${chosen.length} frames @ ${packed.cellW}×${packed.cellH} per cell) to ${relPath}`)
+    } catch (e) {
+      setErr(errorText(e))
+    } finally {
+      setSlicingBusy(false)
+    }
+  }
+
+  const useSelectedSpriteAsReference = async () => {
+    if (!raster || slicingBusy) return
+    const chosen = sprites.filter((s) => selectedSpriteIds.has(s.id))
+    const target = chosen.length === 1 ? chosen[0]! : null
+    if (!target) return
+    setErr(null)
+    setNote(null)
+    setSlicingBusy(true)
+    try {
+      const bytes = await cropSpriteToPngBytes(raster.img, target)
+      const rel = await window.river.assetStudioStageReference(bytes, `${target.name}.png`)
+      setReferences((prev) => (prev.includes(rel) ? prev : [...prev, rel].slice(0, 4)))
+      setInspectorTab("controls")
+      setNote(`Attached "${target.name}" (${target.w}×${target.h}) as a Reference Image for consistent follow-up sprites.`)
+    } catch (e) {
+      setErr(errorText(e))
+    } finally {
+      setSlicingBusy(false)
+    }
+  }
+
+  const pinSelectedSpriteToCanvas = async () => {
+    if (!raster || slicingBusy) return
+    const chosen = sprites.filter((s) => selectedSpriteIds.has(s.id))
+    const target = chosen.length === 1 ? chosen[0]! : null
+    if (!target) return
+    const dir = spriteExportDir.trim().replace(/\\/g, "/").replace(/\/+$/, "") || (imageStatus?.defaults.targetDir ?? DEFAULT_ASSETS_DIR)
+    setErr(null)
+    setNote(null)
+    setSlicingBusy(true)
+    try {
+      const name = sanitizeSpriteName(target.name, "sprite")
+      const relPath = `${dir}/${name}.png`
+      const bytes = await cropSpriteToPngBytes(raster.img, target)
+      await window.river.assetStudioSaveFiles([{ relPath, bytes }], { overwrite: true })
+      await window.river.assetStudioPinFile(board, relPath, `${activeSession?.title ?? "Sprite"} — ${target.name}`)
+      setProjectFiles(await window.river.assetStudioProjectFiles())
+      setNote(`Pinned individual sprite "${target.name}" to "${board}" storyboard.`)
+      onOpenBoard()
+    } catch (e) {
+      setErr(errorText(e))
+    } finally {
+      setSlicingBusy(false)
+    }
+  }
+
+  const isolatedSprite = useMemo(() => {
+    if (!isolateSelected || !raster || selectedSpriteIds.size !== 1) return null
+    const id = Array.from(selectedSpriteIds)[0]!
+    const rect = sprites.find((s) => s.id === id)
+    if (!rect) return null
+    const url = renderSpriteThumbDataUrl(raster.img, rect, Math.max(rect.w, rect.h))
+    return { rect, url }
+  }, [isolateSelected, raster, selectedSpriteIds, sprites])
 
   const syncControlsFromTurn = (t: AssetStudioTurnDTO) => {
     if (t.category) setCategory(t.category)
@@ -505,6 +811,23 @@ export function AssetsView(props: {
   const missingKey = imageStatus !== null && !imageStatus.hasKey
   const zoomScale = zoom === "fit" ? undefined : Number(zoom)
 
+  const fittedStageBox = useMemo(() => {
+    const imgW = isolatedSprite ? isolatedSprite.rect.w : (raster?.width ?? activeTurn?.width ?? 0)
+    const imgH = isolatedSprite ? isolatedSprite.rect.h : (raster?.height ?? activeTurn?.height ?? 0)
+    if (imgW <= 0 || imgH <= 0) return undefined
+    if (zoomScale) {
+      return { width: Math.round(imgW * zoomScale), height: Math.round(imgH * zoomScale) }
+    }
+    if (stageSize.w <= 0 || stageSize.h <= 0) return undefined
+    const availW = Math.max(64, stageSize.w - 40)
+    const availH = Math.max(64, stageSize.h - 40)
+    const scale = Math.min(availW / imgW, availH / imgH, isolatedSprite ? 6 : 1)
+    return {
+      width: Math.max(1, Math.floor(imgW * scale)),
+      height: Math.max(1, Math.floor(imgH * scale)),
+    }
+  }, [isolatedSprite, raster?.width, raster?.height, activeTurn?.width, activeTurn?.height, zoomScale, stageSize.w, stageSize.h])
+
   return (
     <div className="view assets-view">
       {/* Left rail: sessions & saved project assets */}
@@ -625,6 +948,28 @@ export function AssetsView(props: {
               <input type="checkbox" checked={pixelCrisp} onChange={(e) => setPixelCrisp(e.target.checked)} />
               <span>Pixel crisp</span>
             </label>
+            {activeTurn && !isSvgTurn && (
+              <button
+                type="button"
+                className={cx("btn-tiny stage-slice-btn", (showSpriteOverlay || inspectorTab === "sprites") && "is-active")}
+                onClick={() => {
+                  const next = !showSpriteOverlay
+                  setShowSpriteOverlay(next)
+                  if (next) setInspectorTab("sprites")
+                  if (!next) {
+                    setDrawSpriteMode(false)
+                    setIsolateSelected(false)
+                  }
+                }}
+              >
+                {sprites.length > 0 ? `Sprites (${sprites.length})` : "Slice Sprites"}
+              </button>
+            )}
+            {isolatedSprite && (
+              <button type="button" className="btn-tiny" onClick={() => setIsolateSelected(false)}>
+                ← Full Sheet
+              </button>
+            )}
           </div>
           {activeTurn && (
             <div className="stage-badges">
@@ -640,7 +985,7 @@ export function AssetsView(props: {
           )}
         </header>
 
-        <div className={cx("stage-canvas", `bg-${backdrop}`, pixelCrisp && "is-pixelated")}>
+        <div ref={stageCanvasRef} className={cx("stage-canvas", `bg-${backdrop}`, pixelCrisp && "is-pixelated")}>
           {generating && (
             <div className="stage-busy">
               <div className="stage-busy-card">
@@ -678,13 +1023,29 @@ export function AssetsView(props: {
               style={zoomScale ? { width: activeTurn.width * zoomScale, height: activeTurn.height * zoomScale } : undefined}
               dangerouslySetInnerHTML={{ __html: svgDraft }}
             />
+          ) : isolatedSprite ? (
+            <div className="stage-img-wrap" style={fittedStageBox}>
+              <img className="stage-img is-fill" src={isolatedSprite.url} alt={isolatedSprite.rect.name} />
+            </div>
           ) : (
-            <img
-              className="stage-img"
-              src={activeTurn.url}
-              alt={activeTurn.prompt}
-              style={zoomScale ? { width: activeTurn.width * zoomScale, height: activeTurn.height * zoomScale } : undefined}
-            />
+            <div className="stage-img-wrap" style={fittedStageBox}>
+              <img className="stage-img is-fill" src={activeTurn.url} alt={activeTurn.prompt} />
+              {showSpriteOverlay && raster && (
+                <SpriteStageOverlay
+                  imageWidth={raster.width}
+                  imageHeight={raster.height}
+                  sprites={sprites}
+                  selectedIds={selectedSpriteIds}
+                  drawMode={drawSpriteMode}
+                  onSelect={(id, additive) => {
+                    handleSelectSprite(id, additive)
+                    if (inspectorTab !== "sprites") setInspectorTab("sprites")
+                  }}
+                  onClearSelection={() => setSelectedSpriteIds(new Set())}
+                  onCreateBox={handleCreateSpriteBox}
+                />
+              )}
+            </div>
           )}
         </div>
 
@@ -769,10 +1130,20 @@ export function AssetsView(props: {
           </button>
           <button
             type="button"
+            className={cx("tab-btn", inspectorTab === "sprites" && "is-on")}
+            onClick={() => {
+              setInspectorTab("sprites")
+              if (!isSvgTurn && raster) setShowSpriteOverlay(true)
+            }}
+          >
+            Sprites{!isSvgTurn && sprites.length > 0 ? ` (${sprites.length})` : ""}
+          </button>
+          <button
+            type="button"
             className={cx("tab-btn", inspectorTab === "svg" && "is-on")}
             onClick={() => setInspectorTab("svg")}
           >
-            SVG Layers{isSvgTurn && svgDirty ? " •" : ""}
+            SVG{isSvgTurn && svgDirty ? " •" : ""}
           </button>
         </div>
 
@@ -791,7 +1162,73 @@ export function AssetsView(props: {
           {err && <p className="err-note">{err}</p>}
           {note && <p className="ok-note">{note}</p>}
 
-          {inspectorTab === "svg" ? (
+          {inspectorTab === "sprites" ? (
+            <SpriteSlicerPanel
+              raster={isSvgTurn ? null : raster}
+              sprites={sprites}
+              selectedIds={selectedSpriteIds}
+              showOverlay={showSpriteOverlay}
+              drawMode={drawSpriteMode}
+              isolateSelected={isolateSelected}
+              sliceMode={sliceMode}
+              autoParams={autoSliceParams}
+              gridParams={gridSliceParams}
+              exportDir={spriteExportDir}
+              overwrite={overwriteExport}
+              includeAtlas={spriteIncludeAtlas}
+              busy={slicingBusy}
+              onToggleOverlay={(v) => {
+                setShowSpriteOverlay(v)
+                if (!v) setDrawSpriteMode(false)
+              }}
+              onToggleDrawMode={(v) => {
+                setDrawSpriteMode(v)
+                if (v) {
+                  setShowSpriteOverlay(true)
+                  setIsolateSelected(false)
+                }
+              }}
+              onToggleIsolate={setIsolateSelected}
+              onChangeSliceMode={(mode) => {
+                setSliceMode(mode)
+                runSpriteDetection(mode, autoSliceParams, gridSliceParams)
+              }}
+              onChangeAutoParams={(next) => {
+                setAutoSliceParams(next)
+                runSpriteDetection("auto", next, gridSliceParams)
+              }}
+              onChangeGridParams={(next) => {
+                setGridSliceParams(next)
+                runSpriteDetection("grid", autoSliceParams, next)
+              }}
+              onRedetect={() => runSpriteDetection(sliceMode, autoSliceParams, gridSliceParams)}
+              onSelect={handleSelectSprite}
+              onSelectAll={() => setSelectedSpriteIds(new Set(sprites.map((s) => s.id)))}
+              onSelectNone={() => {
+                setSelectedSpriteIds(new Set())
+                setIsolateSelected(false)
+              }}
+              onRename={(id, name) => setSprites((prev) => prev.map((s) => (s.id === id ? { ...s, name } : s)))}
+              onUpdateRect={handleUpdateSpriteRect}
+              onDelete={(id) => {
+                setSprites((prev) => prev.filter((s) => s.id !== id))
+                setSelectedSpriteIds((prev) => {
+                  const next = new Set(prev)
+                  next.delete(id)
+                  return next
+                })
+                setIsolateSelected(false)
+              }}
+              onMergeSelected={handleMergeSelectedSprites}
+              onChangeExportDir={setSpriteExportDir}
+              onChangeOverwrite={setOverwriteExport}
+              onChangeIncludeAtlas={setSpriteIncludeAtlas}
+              onExportSelected={() => void exportSelectedSprites()}
+              onExportUniformStrip={() => void exportUniformStrip()}
+              onUseSelectedAsReference={() => void useSelectedSpriteAsReference()}
+              onPinSelectedToCanvas={() => void pinSelectedSpriteToCanvas()}
+            />
+          ) : inspectorTab === "svg" ? (
             isSvgTurn && svgDraft ? (
               <SvgLayerEditor
                 svg={svgDraft}

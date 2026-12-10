@@ -35,6 +35,7 @@ import {
   exportStory,
   formatClosed,
   formatCond,
+  imageSizeFromBytes,
   lint,
   lintNarrative,
   lintStoryInWorkspace,
@@ -1017,6 +1018,114 @@ export function registerIpc(windowGetter: () => BrowserWindow | null, opts: { jo
       ...f,
       url: `${riverFileUrl(p, safePath(p, f.relPath))}?v=${Math.round(f.mtimeMs)}`,
     }))
+  })
+
+  handle(
+    "assetStudio:saveFiles",
+    async (
+      files: { relPath: string; bytes: Uint8Array }[],
+      saveOpts?: { overwrite?: boolean },
+    ): Promise<{ files: string[] }> => {
+      const p = need()
+      if (!Array.isArray(files) || files.length === 0) throw new Error("No files to save.")
+      if (files.length > 256) throw new Error("Too many files in a single export (max 256).")
+      const overwrite = Boolean(saveOpts?.overwrite)
+      const planned: { relPath: string; absPath: string; data: Buffer }[] = []
+      const seenAbs = new Set<string>()
+      for (const item of files) {
+        const cleanRel = String(item?.relPath ?? "")
+          .replace(/\\/g, "/")
+          .replace(/^\/+/, "")
+          .trim()
+        if (!cleanRel || /(?:^|\/)\.git(?:\/|$)/i.test(cleanRel)) {
+          throw new Error(`Invalid export path: ${JSON.stringify(cleanRel)}`)
+        }
+        const ext = extname(cleanRel).toLowerCase()
+        if (ext !== ".png" && ext !== ".json") throw new Error(`Unsupported sprite export file type: ${ext || "(none)"}`)
+        const absPath = safePath(p, cleanRel)
+        const absKey = absPath.toLowerCase()
+        if (seenAbs.has(absKey)) throw new Error(`Duplicate export path in batch: ${cleanRel}`)
+        seenAbs.add(absKey)
+        if (!(item?.bytes instanceof Uint8Array) && !ArrayBuffer.isView(item?.bytes)) {
+          throw new Error(`Invalid binary payload for ${cleanRel}`)
+        }
+        const data = Buffer.from(item.bytes.buffer, item.bytes.byteOffset, item.bytes.byteLength)
+        if (data.length === 0) throw new Error(`Empty file payload for ${cleanRel}`)
+        if (data.length > 16 * 1024 * 1024) throw new Error(`Exported file exceeds 16 MB: ${cleanRel}`)
+        if (ext === ".png") {
+          const parsed = imageSizeFromBytes(data)
+          if (!parsed || parsed.mimeType !== "image/png") throw new Error(`Invalid PNG bytes for ${cleanRel}`)
+        } else if (ext === ".json") {
+          try {
+            JSON.parse(data.toString("utf8"))
+          } catch {
+            throw new Error(`Invalid JSON payload for ${cleanRel}`)
+          }
+        }
+        if (!overwrite) {
+          const exists = await stat(absPath).then((s) => s.isFile(), () => false)
+          if (exists) throw new Error(`File already exists: ${cleanRel} (enable Overwrite to replace it)`)
+        }
+        planned.push({ relPath: cleanRel, absPath, data })
+      }
+      for (const item of planned) {
+        await mkdir(dirname(item.absPath), { recursive: true })
+        await writeFile(item.absPath, item.data)
+      }
+      return { files: planned.map((x) => x.relPath) }
+    },
+  )
+
+  handle("assetStudio:stageReference", async (bytes: Uint8Array): Promise<string> => {
+    const p = need()
+    if (!(bytes instanceof Uint8Array) && !ArrayBuffer.isView(bytes)) {
+      throw new Error("Invalid reference image payload.")
+    }
+    const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    if (buf.length === 0) throw new Error("Reference image is empty.")
+    if (buf.length > 4 * 1024 * 1024) throw new Error("Reference image exceeds 4 MB.")
+    const parsed = imageSizeFromBytes(buf)
+    if (!parsed || (parsed.mimeType !== "image/png" && parsed.mimeType !== "image/jpeg" && parsed.mimeType !== "image/webp")) {
+      throw new Error("Reference images must be valid PNG, JPEG, or WebP.")
+    }
+    const ext = parsed.mimeType === "image/jpeg" ? ".jpg" : parsed.mimeType === "image/webp" ? ".webp" : ".png"
+    const hash = createHash("sha256").update(buf).digest("hex").slice(0, 16)
+    const refsDir = join(p.root, ".river", "refs")
+    await mkdir(refsDir, { recursive: true })
+    const destName = `${hash}${ext}`
+    await writeFile(join(refsDir, destName), buf)
+    return `.river/refs/${destName}`
+  })
+
+  handle("assetStudio:pinFile", async (boardName: string, relPath: string, caption?: string): Promise<CardDTO> => {
+    const p = need()
+    const cleanRel = String(relPath ?? "").replace(/\\/g, "/").replace(/^\/+/, "").trim()
+    const ext = extname(cleanRel).toLowerCase()
+    if (![".png", ".jpg", ".jpeg", ".webp", ".svg"].includes(ext)) {
+      throw new Error(`Only image assets can be pinned to the canvas: ${cleanRel}`)
+    }
+    const absPath = safePath(p, cleanRel)
+    const exists = await stat(absPath).then((s) => s.isFile(), () => false)
+    if (!exists) throw new Error(`Asset file not found: ${cleanRel}`)
+    const board = boardName || DEFAULT_BOARD
+    await ensureBoard(p.root, board)
+    const loadedBoard = await loadBoard(p.root, board)
+    const occupied = occupiedRects(loadedBoard)
+    const start = occupied.length
+      ? { x: Math.min(...occupied.map((r) => r.x)), y: Math.max(...occupied.map((r) => r.y + r.h)) + 28 }
+      : { x: 0, y: 0 }
+    const w = IMAGE_CARD_W
+    const [spot] = placeRow(start, [{ w, h: cardHeight({ kind: "asset", w }) }], occupied)
+    const saved = await saveCard(p.root, board, {
+      kind: "asset",
+      ref: cleanRel,
+      caption: (caption?.trim() || basename(cleanRel)).slice(0, 96),
+      x: spot!.x,
+      y: spot!.y,
+      w,
+      madeBy: "you",
+    })
+    return cardResolver(p)(saved)
   })
   handle("job:get", async (jobId: string): Promise<JobDTO> => {
     const p = need()

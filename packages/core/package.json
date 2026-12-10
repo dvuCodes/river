@@ -6,7 +6,8 @@
   "license": "MIT",
   "exports": {
     ".": "./src/index.ts",
-    "./svg-layers": "./src/assets/svg-layers.ts"
+    "./svg-layers": "./src/assets/svg-layers.ts",
+    "./sprite-slicer": "./src/assets/sprite-slicer.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json"
