@@ -149,6 +149,14 @@
   opacity: 0.8;
 }
 
+.session-del-confirm {
+  margin-right: 4px;
+  padding: 2px 7px;
+  height: 22px;
+  font-size: 10.5px;
+  flex: none;
+}
+
 .project-asset-row {
   display: flex;
   align-items: center;
