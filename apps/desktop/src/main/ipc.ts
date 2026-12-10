@@ -1,19 +1,31 @@
+import { spawn } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises"
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path"
 import { type BrowserWindow, dialog, ipcMain, shell } from "electron"
 import type { AgentEvent, AgentTurnRequest, AssetStudioSession, ClaudeCodeStatus, JobAgentSettings, JobDeps, PermissionDecision, RunTurn, WritingJobDeps, WritingTakeView } from "@river/agent"
 import { KNOWN_MODELS, isValidModel } from "@river/agent"
-import { createGodotAdapter, kitFileText, linesToRead } from "@river/adapter-godot"
+import {
+  buildGodotSpriteFramesTres,
+  checkGodotProject,
+  createGodotAdapter,
+  expandEnv,
+  inspectGodotProject,
+  installGodotRuntime,
+  kitFileText,
+  linesToRead,
+} from "@river/adapter-godot"
 import {
   type Capture,
   type ChangePlan,
   type CheckDataResult,
+  type Checkpoint,
   type Diagnostic,
   type EngineAdapter,
   type GameState,
   type Playtest,
   type Project,
+  type PromoteThreadResult,
   type ReviewStatus,
   type ReviewThread,
   type StateSchema,
@@ -23,6 +35,8 @@ import {
   IMAGE_CARD_W,
   addPassage,
   addThread,
+  boardDir,
+  briefPath,
   captureShot,
   captureShots,
   cardHeight,
@@ -33,14 +47,20 @@ import {
   ensureBoard,
   evalCond,
   exportStory,
+  extractStrings,
   formatClosed,
   formatCond,
+  formatStringsCsv,
+  formatStringsJson,
+  formatStringsPo,
   imageSizeFromBytes,
+  initProject,
   lint,
   lintNarrative,
   lintStoryInWorkspace,
   listBoards,
   listCaptures,
+  listCheckpoints,
   listPlans,
   listStories,
   listThreads,
@@ -53,10 +73,14 @@ import {
   loadStoryWorkspace,
   occupiedRects,
   openChoices,
+  pacingReport,
   parseSvgDocument,
   parseTwee3,
+  parseTwineHtml,
   pathsAnalysis,
   placeRow,
+  promoteThreadToBoardMark,
+  pruneCheckpoints,
   readBrief,
   readVoice,
   renamePassage,
@@ -65,15 +89,20 @@ import {
   restoreCheckpoint,
   runCheckData,
   safePath,
+  sampleTranscripts,
   sanitizeSvg,
   saveCard,
   saveStory,
   setPassagePositions,
   setPlanStatus,
   setStatus,
+  simulateStory,
   startPassage,
   updatePassageTags,
   updatePassageText,
+  validateDataTables,
+  voicePath,
+  writeAtomic,
   writeTwee3,
 } from "@river/core"
 import type {
@@ -86,19 +115,29 @@ import type {
   CanvasTheme,
   CaptureDTO,
   CardDTO,
+  ExportSpriteFramesInput,
+  ExportSpriteFramesResultDTO,
   FramesDTO,
+  GodotCheckCombinedDTO,
+  I18nExportFormat,
+  I18nExtractResultDTO,
   ImageGenPrefsInput,
   ImageGenStatus,
   JobDTO,
+  NarrativeQaDTO,
+  NarrativeQaOptions,
   OpenStateDTO,
   PathsResultDTO,
   PlaySnapshot,
   ProjectAssetFileDTO,
+  ProjectDocsDTO,
   ProjectInfo,
+  ProjectInitRequest,
   StoryDTO,
   StudioGenerateInput,
 } from "../shared/api"
 import { asciiLine } from "../shared/approval"
+import { defaultSpriteFramesPath, defaultStoryFileName, projectSlug, validateStateSchema } from "../shared/stateSchema"
 import { type AssetApi, type JobApi, type WritingApi, loadAgent } from "./agent"
 import { type Approvals, registerApproval } from "./approval"
 import { passageDTO, storyDTO } from "./dto"
@@ -533,8 +572,324 @@ export function registerIpc(windowGetter: () => BrowserWindow | null, opts: { jo
     sessions.clear()
     return projectInfo()
   })
+  handle("project:pickDir", async (title?: string): Promise<string | null> => {
+    const win = getWindow()
+    const dialogOpts = {
+      title: title?.trim() || "Choose folder",
+      properties: ["openDirectory" as const, "createDirectory" as const],
+    }
+    const res = win ? await dialog.showOpenDialog(win, dialogOpts) : await dialog.showOpenDialog(dialogOpts)
+    return res.canceled || !res.filePaths[0] ? null : res.filePaths[0]
+  })
+  handle("project:init", async (req: ProjectInitRequest): Promise<ProjectInfo | null> => {
+    const name = String(req?.name ?? "").trim()
+    if (!name) throw new Error("Project name cannot be empty.")
+    let targetDir: string | undefined
+    if (req.dir?.trim()) {
+      targetDir = resolve(req.dir.trim())
+    } else if (req.parentDir?.trim()) {
+      targetDir = join(resolve(req.parentDir.trim()), projectSlug(name))
+    } else {
+      const win = getWindow()
+      const dialogOpts = {
+        title: "Choose parent folder for the new River project",
+        properties: ["openDirectory" as const, "createDirectory" as const],
+      }
+      const res = win ? await dialog.showOpenDialog(win, dialogOpts) : await dialog.showOpenDialog(dialogOpts)
+      const picked = res.filePaths[0]
+      if (res.canceled || !picked) return null
+      targetDir = join(resolve(picked), projectSlug(name))
+    }
+    const created = await initProject(targetDir, { name, template: req.template })
+    if (req.template === "godot-2d") {
+      await installGodotRuntime(created.root)
+    }
+    await openProject(created.root)
+    sessions.clear()
+    return projectInfo()
+  })
+
+  const readOptionalDoc = async (filePath: string): Promise<{ text: string; exists: boolean }> => {
+    try {
+      return { text: await readFile(filePath, "utf8"), exists: true }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return { text: "", exists: false }
+      throw err
+    }
+  }
+
+  handle("project:readDocs", async (): Promise<ProjectDocsDTO> => {
+    const p = need()
+    const [brief, voice, schema] = await Promise.all([
+      readOptionalDoc(briefPath(p.root)),
+      readOptionalDoc(voicePath(p.root)),
+      loadSchema(p).catch(() => ({} as StateSchema)),
+    ])
+    return {
+      brief: brief.text,
+      voice: voice.text,
+      briefExists: brief.exists,
+      voiceExists: voice.exists,
+      schema,
+      stateFile: p.manifest.state,
+    }
+  })
+
+  handle("project:saveDoc", async (kind: "brief" | "voice", content: string): Promise<void> => {
+    const p = need()
+    if (kind !== "brief" && kind !== "voice") throw new Error(`Unknown document kind: ${String(kind)}`)
+    const target = kind === "brief" ? briefPath(p.root) : voicePath(p.root)
+    const text = typeof content === "string" ? content : ""
+    noteOwnWrite(target, text)
+    await writeAtomic(target, text)
+    projectWatch?.add(target)
+  })
+
+  handle("project:saveSchema", async (schema: StateSchema): Promise<StateSchema> => {
+    const p = need()
+    const checked = validateStateSchema(schema)
+    if (!checked.ok) throw new Error(checked.errors.join("\n"))
+    const target = safePath(p, p.manifest.state)
+    const text = JSON.stringify(checked.schema, null, 2) + "\n"
+    noteOwnWrite(target, text)
+    storyCache.invalidate()
+    await writeAtomic(target, text)
+    try {
+      return await loadSchema(p)
+    } finally {
+      storyCache.invalidate()
+    }
+  })
+
+  const resolveGodotProjectDir = (p: Project): string => {
+    const rawRel = p.manifest.adapter?.godot?.project
+    const expanded = rawRel ? expandEnv(rawRel, process.env, "adapter.godot.project") : "."
+    return safePath(p, expanded)
+  }
+
+  const resolveGodotBin = (p: Project): { bin?: string; error?: string } => {
+    const rawBin = p.manifest.adapter?.godot?.bin
+    if (rawBin) {
+      try {
+        return { bin: expandEnv(rawBin, process.env, "adapter.godot.bin") }
+      } catch (err) {
+        return { error: err instanceof Error ? err.message : String(err) }
+      }
+    }
+    if (process.env.GODOT_BIN) return { bin: process.env.GODOT_BIN }
+    return { error: 'Godot binary is not configured. Set "adapter.godot.bin" in river.json or set the GODOT_BIN environment variable.' }
+  }
+
+  handle("godot:installRuntime", async (): Promise<{ files: string[] }> => {
+    const p = need()
+    const godotDir = resolveGodotProjectDir(p)
+    const written = await installGodotRuntime(godotDir)
+    return { files: written.map((abs) => relative(p.root, abs).split(sep).join("/")) }
+  })
+
+  handle("godot:check", async (): Promise<GodotCheckCombinedDTO> => {
+    const p = need()
+    const tableDiagnostics = await validateDataTables(p)
+    const godotDir = resolveGodotProjectDir(p)
+    const resolved = resolveGodotBin(p)
+    if (!resolved.bin) {
+      return {
+        ok: false,
+        godotAvailable: false,
+        ...(resolved.error ? { godotError: resolved.error } : {}),
+        checkedScripts: [],
+        godotDiagnostics: [],
+        tableDiagnostics,
+      }
+    }
+    try {
+      const res = await checkGodotProject(godotDir, { bin: resolved.bin })
+      const tablesOk = tableDiagnostics.every((d) => d.severity !== "error")
+      return {
+        ok: res.ok && tablesOk,
+        godotAvailable: true,
+        checkedScripts: res.checked,
+        godotDiagnostics: res.diagnostics,
+        tableDiagnostics,
+      }
+    } catch (err) {
+      return {
+        ok: false,
+        godotAvailable: false,
+        godotError: err instanceof Error ? err.message : String(err),
+        checkedScripts: [],
+        godotDiagnostics: [],
+        tableDiagnostics,
+      }
+    }
+  })
+
+  handle("godot:inspect", async () => {
+    const p = need()
+    return inspectGodotProject(resolveGodotProjectDir(p))
+  })
+
+  handle("godot:open", async (mode: "editor" | "play" = "editor"): Promise<{ bin: string; projectDir: string }> => {
+    const p = need()
+    const godotDir = resolveGodotProjectDir(p)
+    const resolved = resolveGodotBin(p)
+    if (!resolved.bin) throw new Error(resolved.error ?? "Godot binary is not configured.")
+    const args = mode === "play" ? ["--path", godotDir] : ["-e", "--path", godotDir]
+    await new Promise<void>((res, rej) => {
+      const child = spawn(resolved.bin!, args, { detached: true, stdio: "ignore", windowsHide: false })
+      child.once("error", (err) => rej(new Error(`Could not launch Godot (${resolved.bin}): ${err.message}`)))
+      child.once("spawn", () => {
+        child.unref()
+        res()
+      })
+    })
+    return { bin: resolved.bin, projectDir: godotDir }
+  })
+
+  handle("checkpoints:list", async (): Promise<Checkpoint[]> => {
+    const p = need()
+    try {
+      return await listCheckpoints(p.root)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      if (/not a git repository/i.test(msg)) {
+        throw new Error("This project folder is not a git repository. Initialize git to use checkpoints.")
+      }
+      throw err
+    }
+  })
+
+  handle("checkpoints:prune", async (keep: number): Promise<{ pruned: Checkpoint[]; remaining: Checkpoint[] }> => {
+    const p = need()
+    const count = Number(keep)
+    if (!Number.isInteger(count) || count < 0) throw new Error("Keep count must be a whole number (0 or more).")
+    const pruned = await pruneCheckpoints(p.root, count)
+    const remaining = await listCheckpoints(p.root)
+    return { pruned, remaining }
+  })
 
   handle("story:load", async (rel: string) => storyDto(rel))
+  handle("story:create", async (fileName: string, title?: string): Promise<{ rel: string; project: ProjectInfo }> => {
+    const p = need()
+    const cleanName = defaultStoryFileName(fileName)
+    const storiesDir = p.manifest.stories.replace(/\\/g, "/").replace(/\/+$/, "")
+    const rel = storiesDir && storiesDir !== "." ? `${storiesDir}/${cleanName}` : cleanName
+    const target = safePath(p, rel)
+    const existsOnDisk = await stat(target).then((s) => s.isFile(), () => false)
+    if (existsOnDisk) throw new Error(`Story file already exists: ${rel}`)
+    const storyTitle = title?.trim() || cleanName.replace(/\.twee$/i, "")
+    const starter = [
+      ":: StoryTitle",
+      storyTitle,
+      "",
+      ":: StoryData",
+      JSON.stringify({ ifid: randomUUID().toUpperCase(), format: "Harlowe", "format-version": "3.3.9", start: "Start" }, null, 2),
+      "",
+      ":: Start",
+      "@id start",
+      "--",
+      `The opening scene of ${storyTitle}.`,
+      "",
+      "[[Continue->Ending]]",
+      "",
+      ":: Ending",
+      "@id ending",
+      "@end",
+      "--",
+      "The end.",
+      "",
+    ].join("\n")
+    noteOwnWrite(target, starter)
+    await mkdir(dirname(target), { recursive: true })
+    await writeFile(target, starter, "utf8")
+    storyCache.invalidate()
+    const info = await projectInfo()
+    if (!info) throw new Error("No project is open.")
+    return { rel, project: info }
+  })
+
+  handle("story:importTwine", async (): Promise<{ imported: string[]; diagnostics: Diagnostic[]; project: ProjectInfo } | null> => {
+    const p = need()
+    const win = getWindow()
+    const dialogOpts = {
+      title: "Import Twine 2 HTML story or archive",
+      properties: ["openFile" as const],
+      filters: [{ name: "Twine HTML", extensions: ["html", "htm"] }],
+    }
+    const res = win ? await dialog.showOpenDialog(win, dialogOpts) : await dialog.showOpenDialog(dialogOpts)
+    const picked = res.filePaths[0]
+    if (res.canceled || !picked) return null
+    const html = await readFile(picked, "utf8")
+    const parsed = parseTwineHtml(html, basename(picked))
+    if (parsed.stories.length === 0) {
+      const msg = parsed.diagnostics.map((d) => d.message).join("; ") || "No Twine story found in that HTML file."
+      throw new Error(msg)
+    }
+    const storiesDir = p.manifest.stories.replace(/\\/g, "/").replace(/\/+$/, "")
+    const imported: string[] = []
+    for (let i = 0; i < parsed.stories.length; i++) {
+      const st = parsed.stories[i]!
+      const stem = projectSlug(st.title || basename(picked, extname(picked)), `imported-${i + 1}`)
+      let candidate = `${stem}.twee`
+      let rel = storiesDir && storiesDir !== "." ? `${storiesDir}/${candidate}` : candidate
+      let n = 2
+      while (await stat(safePath(p, rel)).then((s) => s.isFile(), () => false)) {
+        candidate = `${stem}-${n++}.twee`
+        rel = storiesDir && storiesDir !== "." ? `${storiesDir}/${candidate}` : candidate
+      }
+      const target = safePath(p, rel)
+      const content = writeTwee3(st)
+      noteOwnWrite(target, content)
+      await mkdir(dirname(target), { recursive: true })
+      await writeFile(target, content, "utf8")
+      imported.push(rel)
+    }
+    storyCache.invalidate()
+    const info = await projectInfo()
+    if (!info) throw new Error("No project is open.")
+    return { imported, diagnostics: parsed.diagnostics, project: info }
+  })
+
+  handle("story:qa", async (rel: string, qaOpts?: NarrativeQaOptions): Promise<NarrativeQaDTO> => {
+    const { story, schema } = await readStory(rel)
+    const runs = Math.max(10, Math.min(5000, Math.floor(qaOpts?.runs ?? 200)))
+    const seed = Number.isFinite(qaOpts?.seed) ? Math.floor(qaOpts!.seed!) : 1
+    const maxTranscripts = Math.max(1, Math.min(20, Math.floor(qaOpts?.maxTranscripts ?? 5)))
+    const pacing = pacingReport(story, schema)
+    const simulation = simulateStory(story, schema, { runs, seed })
+    const transcripts = sampleTranscripts(story, schema, { maxTranscripts })
+    return { pacing, simulation, transcripts }
+  })
+
+  handle("story:i18nExtract", async (rel: string, extractOpts: { format: I18nExportFormat; save?: boolean }): Promise<I18nExtractResultDTO> => {
+    const p = need()
+    const [{ story }, ws] = await Promise.all([readStory(rel), readWorkspace(p)])
+    const storyId = storyIdFrom(ws, rel)
+    const entries = extractStrings(story, { storyId })
+    const format: I18nExportFormat = extractOpts?.format === "po" || extractOpts?.format === "json" ? extractOpts.format : "csv"
+    const content =
+      format === "csv"
+        ? formatStringsCsv(entries)
+        : format === "po"
+          ? formatStringsPo(entries, { title: story.title })
+          : formatStringsJson(entries)
+    if (!extractOpts?.save) {
+      return { format, count: entries.length, content }
+    }
+    const win = getWindow()
+    const filterName = format === "csv" ? "CSV table" : format === "po" ? "GNU gettext PO" : "JSON string table"
+    const dialogOpts = {
+      title: `Export i18n strings (${format.toUpperCase()})`,
+      defaultPath: join(p.root, `${storyId.replace(/\//g, "-")}.${format}`),
+      filters: [{ name: filterName, extensions: [format] }],
+    }
+    const res = win ? await dialog.showSaveDialog(win, dialogOpts) : await dialog.showSaveDialog(dialogOpts)
+    if (res.canceled || !res.filePath) {
+      return { format, count: entries.length, content, canceled: true }
+    }
+    await writeFile(res.filePath, content, "utf8")
+    return { format, count: entries.length, content, outFile: res.filePath }
+  })
   handle("story:savePassage", async (rel: string, id: string, raw: string) => storyAfterWrite(rel, updatePassageText(await freshStory(rel), id, raw)))
   handle("story:rename", async (rel: string, id: string, name: string) => {
     const trimmed = name.trim()
@@ -655,6 +1010,13 @@ export function registerIpc(windowGetter: () => BrowserWindow | null, opts: { jo
   handle("review:reply", (threadId: string, text: string) => reply(need(), threadId, YOU, text))
   handle("review:status", (threadId: string, status: ReviewStatus) => setStatus(need(), threadId, status))
   handle("plan:status", (planId: string, status: ChangePlan["status"]) => setPlanStatus(need(), planId, status))
+  handle("review:promoteToBoard", async (boardName: string, shotId: string, threadId: string): Promise<PromoteThreadResult> => {
+    const p = need()
+    const board = boardName?.trim() || DEFAULT_BOARD
+    const result = await promoteThreadToBoardMark(p, board, shotId, threadId)
+    projectWatch?.add(boardDir(p.root, board))
+    return result
+  })
 
   for (const [channel, fn] of Object.entries(boardHandlers(need, { add: (dir) => projectWatch?.add(dir), remove: (dir) => projectWatch?.remove(dir) }, getWindow))) {
     handle(channel, fn as (...args: unknown[]) => Promise<unknown>)
@@ -986,6 +1348,42 @@ export function registerIpc(windowGetter: () => BrowserWindow | null, opts: { jo
     })
     return cardResolver(p)(saved)
   })
+  handle("assets:exportSpriteFrames", async (input: ExportSpriteFramesInput): Promise<ExportSpriteFramesResultDTO> => {
+    const p = need()
+    if (!input || typeof input.textureRelPath !== "string" || !input.textureRelPath.trim()) {
+      throw new Error("A spritesheet texture path is required.")
+    }
+    if (!Array.isArray(input.sprites) || input.sprites.length === 0) {
+      throw new Error("Select at least one sprite frame to export.")
+    }
+    const cleanTexture = input.textureRelPath.replace(/\\/g, "/").replace(/^\.\//, "").replace(/^\/+/, "").trim()
+    const texAbs = safePath(p, cleanTexture)
+    const texExists = await stat(texAbs).then((s) => s.isFile(), () => false)
+    if (!texExists) throw new Error(`Spritesheet texture not found in project: ${cleanTexture}`)
+    const godotProjectRel = p.manifest.adapter?.godot?.project
+      ? expandEnv(p.manifest.adapter.godot.project, process.env, "adapter.godot.project")
+      : "."
+    const defaults = defaultSpriteFramesPath(cleanTexture, godotProjectRel)
+    const rawOut = input.outRelPath?.trim() ? input.outRelPath.replace(/\\/g, "/").replace(/^\.\//, "").replace(/^\/+/, "") : defaults.outRelPath
+    const outRelPath = rawOut.toLowerCase().endsWith(".tres") ? rawOut : `${rawOut}.tres`
+    const outAbs = safePath(p, outRelPath)
+    if (!input.overwrite) {
+      const existsOnDisk = await stat(outAbs).then((s) => s.isFile(), () => false)
+      if (existsOnDisk) throw new Error(`File already exists: ${outRelPath} (enable Overwrite to replace it)`)
+    }
+    const fps = typeof input.fps === "number" && Number.isFinite(input.fps) && input.fps > 0 ? input.fps : 8
+    const animName = input.animationName?.trim() || "default"
+    const tres = buildGodotSpriteFramesTres({
+      textureResPath: defaults.textureResPath,
+      sprites: input.sprites,
+      animations: [{ name: animName, spriteIds: input.sprites.map((s) => s.id), fps, loop: input.loop !== false }],
+      defaultFps: fps,
+    })
+    await mkdir(dirname(outAbs), { recursive: true })
+    await writeAtomic(outAbs, tres)
+    projectWatch?.add(join(p.root, "assets"))
+    return { outFile: outRelPath, frameCount: input.sprites.length, textureResPath: defaults.textureResPath }
+  })
 
   handle("assetStudio:delete", async (sessionId: string): Promise<void> => {
     await (await assetsApi()).deleteAssetSession(need().root, sessionId)
@@ -1140,6 +1538,42 @@ export function registerIpc(windowGetter: () => BrowserWindow | null, opts: { jo
       madeBy: "you",
     })
     return cardResolver(p)(saved)
+  })
+  handle("assets:exportSpriteFrames", async (input: ExportSpriteFramesInput): Promise<ExportSpriteFramesResultDTO> => {
+    const p = need()
+    if (!input || typeof input.textureRelPath !== "string" || !input.textureRelPath.trim()) {
+      throw new Error("A spritesheet texture path is required.")
+    }
+    if (!Array.isArray(input.sprites) || input.sprites.length === 0) {
+      throw new Error("Select at least one sprite frame to export.")
+    }
+    const cleanTexture = input.textureRelPath.replace(/\\/g, "/").replace(/^\.\//, "").replace(/^\/+/, "").trim()
+    const texAbs = safePath(p, cleanTexture)
+    const texExists = await stat(texAbs).then((s) => s.isFile(), () => false)
+    if (!texExists) throw new Error(`Spritesheet texture not found in project: ${cleanTexture}`)
+    const godotProjectRel = p.manifest.adapter?.godot?.project
+      ? expandEnv(p.manifest.adapter.godot.project, process.env, "adapter.godot.project")
+      : "."
+    const defaults = defaultSpriteFramesPath(cleanTexture, godotProjectRel)
+    const rawOut = input.outRelPath?.trim() ? input.outRelPath.replace(/\\/g, "/").replace(/^\.\//, "").replace(/^\/+/, "") : defaults.outRelPath
+    const outRelPath = rawOut.toLowerCase().endsWith(".tres") ? rawOut : `${rawOut}.tres`
+    const outAbs = safePath(p, outRelPath)
+    if (!input.overwrite) {
+      const existsOnDisk = await stat(outAbs).then((s) => s.isFile(), () => false)
+      if (existsOnDisk) throw new Error(`File already exists: ${outRelPath} (enable Overwrite to replace it)`)
+    }
+    const fps = typeof input.fps === "number" && Number.isFinite(input.fps) && input.fps > 0 ? input.fps : 8
+    const animName = input.animationName?.trim() || "default"
+    const tres = buildGodotSpriteFramesTres({
+      textureResPath: defaults.textureResPath,
+      sprites: input.sprites,
+      animations: [{ name: animName, spriteIds: input.sprites.map((s) => s.id), fps, loop: input.loop !== false }],
+      defaultFps: fps,
+    })
+    await mkdir(dirname(outAbs), { recursive: true })
+    await writeAtomic(outAbs, tres)
+    projectWatch?.add(join(p.root, "assets"))
+    return { outFile: outRelPath, frameCount: input.sprites.length, textureResPath: defaults.textureResPath }
   })
   handle("job:get", async (jobId: string): Promise<JobDTO> => {
     const p = need()

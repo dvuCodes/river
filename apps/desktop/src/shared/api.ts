@@ -16,6 +16,10 @@ import type {
   WritingTakeView,
 } from "@river/agent"
 import type {
+  GodotDiagnostic,
+  GodotProjectInspection,
+} from "@river/adapter-godot"
+import type {
   AssetCategory,
   AssetColorFontControl,
   AssetOutputFormat,
@@ -23,24 +27,31 @@ import type {
   Card,
   ChangePlan,
   CheckDataResult,
+  Checkpoint,
   Edge,
   ImageAspectRatio,
   ImageBackground,
   ImageMimeType,
   ImageSizePreset,
+  InitTemplate,
   Job,
   JobKind,
   Mark,
   Diagnostic,
   GameState,
+  PacingReport,
+  PromoteThreadResult,
   ReviewStatus,
   ReviewThread,
   SceneLightingMode,
   SceneReflectionMode,
   SceneShadowMode,
   ShotDef,
+  SimulationReport,
+  SpriteRect,
   StateSchema,
   SvgDocumentInfo,
+  Transcript,
 } from "@river/core"
 
 export const IMAGE_ASPECT_RATIOS: readonly ImageAspectRatio[] = ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"]
@@ -463,12 +474,93 @@ export interface FsChange {
   rel: string
 }
 
+export interface ProjectInitRequest {
+  /** Target project directory; when omitted, `parentDir` + slugified `name` is used (or a folder picker dialog opens). */
+  dir?: string
+  /** Optional parent folder where `<slug>` will be created. */
+  parentDir?: string
+  name: string
+  template: InitTemplate
+}
+
+export interface ProjectDocsDTO {
+  brief: string
+  voice: string
+  briefExists: boolean
+  voiceExists: boolean
+  schema: StateSchema
+  stateFile: string
+}
+
+export interface GodotCheckCombinedDTO {
+  ok: boolean
+  godotAvailable: boolean
+  godotError?: string
+  checkedScripts: string[]
+  godotDiagnostics: GodotDiagnostic[]
+  tableDiagnostics: Diagnostic[]
+}
+
+export interface NarrativeQaOptions {
+  runs?: number
+  seed?: number
+  maxTranscripts?: number
+}
+
+export interface NarrativeQaDTO {
+  pacing: PacingReport
+  simulation: SimulationReport
+  transcripts: Transcript[]
+}
+
+export type I18nExportFormat = "csv" | "po" | "json"
+
+export interface I18nExtractResultDTO {
+  format: I18nExportFormat
+  count: number
+  content: string
+  outFile?: string
+  canceled?: boolean
+}
+
+export interface ExportSpriteFramesInput {
+  textureRelPath: string
+  outRelPath?: string
+  sprites: SpriteRect[]
+  animationName?: string
+  fps?: number
+  loop?: boolean
+  overwrite?: boolean
+}
+
+export interface ExportSpriteFramesResultDTO {
+  outFile: string
+  frameCount: number
+  textureResPath: string
+}
+
 export interface RiverApi {
   // project
   getProject(): Promise<ProjectInfo | null>
   pickProject(): Promise<ProjectInfo | null>
+  pickDirectory(title?: string): Promise<string | null>
+  initProject(req: ProjectInitRequest): Promise<ProjectInfo | null>
+  readProjectDocs(): Promise<ProjectDocsDTO>
+  saveProjectDoc(kind: "brief" | "voice", content: string): Promise<void>
+  saveStateSchema(schema: StateSchema): Promise<StateSchema>
+  // godot & checkpoints
+  godotInstallRuntime(): Promise<{ files: string[] }>
+  godotCheck(): Promise<GodotCheckCombinedDTO>
+  godotInspect(): Promise<GodotProjectInspection>
+  godotOpen(mode?: "editor" | "play"): Promise<{ bin: string; projectDir: string }>
+  listCheckpoints(): Promise<Checkpoint[]>
+  pruneCheckpoints(keep: number): Promise<{ pruned: Checkpoint[]; remaining: Checkpoint[] }>
   // story
   loadStory(rel: string): Promise<StoryDTO>
+  createStory(fileName: string, title?: string): Promise<{ rel: string; project: ProjectInfo }>
+  importTwine(): Promise<{ imported: string[]; diagnostics: Diagnostic[]; project: ProjectInfo } | null>
+  storyQa(rel: string, opts?: NarrativeQaOptions): Promise<NarrativeQaDTO>
+  storyI18nExtract(rel: string, opts: { format: I18nExportFormat; save?: boolean }): Promise<I18nExtractResultDTO>
   savePassage(rel: string, passageId: string, rawText: string): Promise<StoryDTO>
   renamePassage(rel: string, passageId: string, newName: string): Promise<StoryDTO>
   /** Write card positions (passage id -> [x, y]) into the story file passage headers. Only the given passages change. */
@@ -503,6 +595,7 @@ export interface RiverApi {
   reply(threadId: string, text: string): Promise<ReviewThread>
   setThreadStatus(threadId: string, status: ReviewStatus): Promise<ReviewThread>
   setPlanStatus(planId: string, status: ChangePlan["status"]): Promise<ChangePlan>
+  promoteThreadToBoard(boardName: string, shotId: string, threadId: string): Promise<PromoteThreadResult>
   // storyboard canvas
   /** Board folder names under .river/boards. */
   boardList(): Promise<string[]>
@@ -594,6 +687,7 @@ export interface RiverApi {
   assetStudioSaveFiles(files: { relPath: string; bytes: Uint8Array }[], opts?: { overwrite?: boolean }): Promise<{ files: string[] }>
   assetStudioStageReference(bytes: Uint8Array, name?: string): Promise<string>
   assetStudioPinFile(board: string, relPath: string, caption?: string): Promise<CardDTO>
+  exportSpriteFrames(input: ExportSpriteFramesInput): Promise<ExportSpriteFramesResultDTO>
   // image generation settings
   imageGenStatus(): Promise<ImageGenStatus>
   setImageGenPrefs(prefs: ImageGenPrefsInput): Promise<ImageGenStatus>
