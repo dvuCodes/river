@@ -1539,42 +1539,6 @@ export function registerIpc(windowGetter: () => BrowserWindow | null, opts: { jo
     })
     return cardResolver(p)(saved)
   })
-  handle("assets:exportSpriteFrames", async (input: ExportSpriteFramesInput): Promise<ExportSpriteFramesResultDTO> => {
-    const p = need()
-    if (!input || typeof input.textureRelPath !== "string" || !input.textureRelPath.trim()) {
-      throw new Error("A spritesheet texture path is required.")
-    }
-    if (!Array.isArray(input.sprites) || input.sprites.length === 0) {
-      throw new Error("Select at least one sprite frame to export.")
-    }
-    const cleanTexture = input.textureRelPath.replace(/\\/g, "/").replace(/^\.\//, "").replace(/^\/+/, "").trim()
-    const texAbs = safePath(p, cleanTexture)
-    const texExists = await stat(texAbs).then((s) => s.isFile(), () => false)
-    if (!texExists) throw new Error(`Spritesheet texture not found in project: ${cleanTexture}`)
-    const godotProjectRel = p.manifest.adapter?.godot?.project
-      ? expandEnv(p.manifest.adapter.godot.project, process.env, "adapter.godot.project")
-      : "."
-    const defaults = defaultSpriteFramesPath(cleanTexture, godotProjectRel)
-    const rawOut = input.outRelPath?.trim() ? input.outRelPath.replace(/\\/g, "/").replace(/^\.\//, "").replace(/^\/+/, "") : defaults.outRelPath
-    const outRelPath = rawOut.toLowerCase().endsWith(".tres") ? rawOut : `${rawOut}.tres`
-    const outAbs = safePath(p, outRelPath)
-    if (!input.overwrite) {
-      const existsOnDisk = await stat(outAbs).then((s) => s.isFile(), () => false)
-      if (existsOnDisk) throw new Error(`File already exists: ${outRelPath} (enable Overwrite to replace it)`)
-    }
-    const fps = typeof input.fps === "number" && Number.isFinite(input.fps) && input.fps > 0 ? input.fps : 8
-    const animName = input.animationName?.trim() || "default"
-    const tres = buildGodotSpriteFramesTres({
-      textureResPath: defaults.textureResPath,
-      sprites: input.sprites,
-      animations: [{ name: animName, spriteIds: input.sprites.map((s) => s.id), fps, loop: input.loop !== false }],
-      defaultFps: fps,
-    })
-    await mkdir(dirname(outAbs), { recursive: true })
-    await writeAtomic(outAbs, tres)
-    projectWatch?.add(join(p.root, "assets"))
-    return { outFile: outRelPath, frameCount: input.sprites.length, textureResPath: defaults.textureResPath }
-  })
   handle("job:get", async (jobId: string): Promise<JobDTO> => {
     const p = need()
     const job = await loadJob(p.root, jobId)
