@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto"
 import { existsSync, realpathSync } from "node:fs"
 import { mkdir, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
+import { ensureGitRepo } from "../git/checkpoint"
 import type { RiverManifest } from "./types"
 
 export type InitTemplate = "godot-2d" | "web-canvas" | "story-only"
@@ -718,6 +719,8 @@ export async function initProject(dir: string, opts: InitProjectOptions): Promis
     await mkdir(dirname(abs), { recursive: true })
     await writeFile(abs, filesToWrite.get(rel)!, "utf8")
   }
+
+  await ensureGitRepo(root).catch(() => {})
 
   return { root, template: opts.template, files }
 }

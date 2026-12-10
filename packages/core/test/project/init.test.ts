@@ -108,6 +108,7 @@ describe("initProject", () => {
     ])
 
     const project = await loadProject(res.root)
+    expect(existsSync(path.join(res.root, ".git"))).toBe(true)
     expect(project.manifest.engine).toBe("none")
     const schema = await loadSchema(project)
     const { story, diagnostics: parseDiags } = await loadStory(project, "stories/main.twee")
