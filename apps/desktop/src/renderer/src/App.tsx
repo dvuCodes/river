@@ -4,6 +4,7 @@ import { SettingsDialog } from "./components/SettingsDialog"
 import { cx, errorText, isSmoke } from "./util"
 import { CanvasView } from "./views/CanvasView"
 import { type AgentContext, AgentView, useAgentSession } from "./views/AgentView"
+import { AssetsView } from "./views/AssetsView"
 import { type AgentIntent, FramesView } from "./views/FramesView"
 import { PathsView } from "./views/PathsView"
 import { PlaytestView } from "./views/PlaytestView"
@@ -66,6 +67,19 @@ const NAV: { id: ViewId; label: string; group: string; icon: ReactNode }[] = [
       <svg viewBox="0 0 16 16" aria-hidden>
         <rect x="1.5" y="3" width="13" height="10" rx="1.2" />
         <path d="M1.5 10.5l3.5-3 3 2.5 2-1.5 4.5 3" />
+      </svg>
+    ),
+  },
+  {
+    id: "assets",
+    label: "Assets",
+    group: "Review",
+    icon: (
+      <svg viewBox="0 0 16 16" aria-hidden>
+        <rect x="2" y="2" width="5" height="5" rx="0.8" />
+        <rect x="9" y="2" width="5" height="5" rx="0.8" />
+        <rect x="2" y="9" width="5" height="5" rx="0.8" />
+        <path d="M11.5 9.2v4.6M9.2 11.5h4.6" />
       </svg>
     ),
   },
@@ -343,6 +357,13 @@ export function App() {
           />
         ) : view === "frames" ? (
           <FramesView tick={framesTick} board={openBoard} onAgent={onAgentIntent} onOpenBoard={() => setView("canvas")} />
+        ) : view === "assets" ? (
+          <AssetsView
+            board={openBoard}
+            imageStatus={imageStatus}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenBoard={() => setView("canvas")}
+          />
         ) : (
           <AgentView session={agent} status={agentStatus} onStatus={setAgentStatus} ctx={agentCtx} setCtx={setAgentCtx} storyRel={storyRel || undefined} onSettings={() => setSettingsOpen(true)} />
         )}

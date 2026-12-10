@@ -52,7 +52,7 @@ import { getLastBoard, setLastBoard } from "./settings"
 import { noteOwnWrite } from "./watch"
 
 const ME = "you"
-const IMAGE_EXT = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".bmp"])
+const IMAGE_EXT = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".bmp", ".svg"])
 
 export function riverFileUrl(p: Project, abs: string): string {
   return "river-file://project/" + relative(p.root, abs).split(sep).map(encodeURIComponent).join("/")

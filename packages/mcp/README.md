@@ -137,7 +137,7 @@ Tools that write:
 | `concept_write` | Only with `--concept`. Write a file in `concepts/<id>/`. |
 | `writing_request` | Start River's writing job for a mark (same defaults) and return its id. The user keeps a take in River. |
 | `writing_write` | Only with `--writing`. Save one take, a list of passage edits checked against the story, as `.river/writing/<id>/take_<variant>.json`. |
-| `asset_request` | Start River's AI image asset job for a mark (default provider `gemini`, model `gemini-nano-banana-3`, `count` 3, options for `aspectRatio`, `size`, `background`, `targetDir`) and return its id. The user keeps or saves options in River. |
+| `asset_request` | Start River's AI image asset job for a mark (default provider `gemini`, model `gemini-nano-banana-3`, `count` 3, options for `format` including layered `svg`, `category`, `aspectRatio`, `size`, `background`, `palette`, `outlineColor`, `fontFamily`, `lighting`, `shadows`, `reflections`, `surfaceConformance`, and `targetDir`) and return its id. The user keeps or saves options in River. |
 
 ## Safety
 

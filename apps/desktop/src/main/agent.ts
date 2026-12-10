@@ -11,7 +11,24 @@ export type JobApi = Pick<typeof Agent, (typeof JOB_FNS)[number]>
 /** Writing jobs are optional: an @river/agent without them still runs concept jobs. */
 const WRITING_FNS = ["startWritingJob", "acceptWritingJob", "reviseWritingJob", "dismissWritingJob", "readWritingTakes"] as const
 export type WritingApi = Pick<typeof Agent, (typeof WRITING_FNS)[number]>
-const ASSET_FNS = ["startAssetJob", "reviseAssetJob", "acceptAssetJob", "dismissAssetJob", "listImageProviders", "getImageProvider", "resolveImageApiKey"] as const
+const ASSET_FNS = [
+  "startAssetJob",
+  "reviseAssetJob",
+  "acceptAssetJob",
+  "dismissAssetJob",
+  "listImageProviders",
+  "getImageProvider",
+  "resolveImageApiKey",
+  "listAssetSessions",
+  "loadAssetSession",
+  "deleteAssetSession",
+  "generateStudioTurn",
+  "readStudioTurnSvg",
+  "updateStudioTurnSvg",
+  "saveStudioTurnToProject",
+  "listProjectAssetFiles",
+  "studioTurnFilePath",
+] as const
 export type AssetApi = Pick<typeof Agent, (typeof ASSET_FNS)[number]>
 
 export interface LoadedAgent {

@@ -7,6 +7,7 @@ import type {
   AgentEvent,
   AgentMode,
   AgentModel,
+  AssetStudioTurn,
   ClaudeCodeStatus,
   GeminiApiMode,
   ImageProviderInfo,
@@ -14,12 +15,17 @@ import type {
   PermissionRequest,
 } from "@river/agent"
 import type {
+  AssetCategory,
+  AssetColorFontControl,
+  AssetOutputFormat,
+  AssetSceneEffects,
   Card,
   ChangePlan,
   CheckDataResult,
   Edge,
   ImageAspectRatio,
   ImageBackground,
+  ImageMimeType,
   ImageSizePreset,
   Job,
   JobKind,
@@ -28,19 +34,28 @@ import type {
   GameState,
   ReviewStatus,
   ReviewThread,
+  SceneLightingMode,
+  SceneReflectionMode,
+  SceneShadowMode,
   ShotDef,
   StateSchema,
+  SvgDocumentInfo,
 } from "@river/core"
 
 export const IMAGE_ASPECT_RATIOS: readonly ImageAspectRatio[] = ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"]
 export const IMAGE_SIZES: readonly ImageSizePreset[] = ["1K", "2K", "4K"]
 export const IMAGE_BACKGROUNDS: readonly ImageBackground[] = ["transparent", "opaque", "auto"]
+export const ASSET_OUTPUT_FORMATS: readonly AssetOutputFormat[] = ["png", "svg", "webp", "jpeg"]
+export const ASSET_CATEGORIES: readonly AssetCategory[] = ["sprite", "sprite-sheet", "tileset", "prop", "backdrop", "fx", "ui"]
+export const SCENE_LIGHTING_MODES: readonly SceneLightingMode[] = ["neutral", "top-down-2d", "rim-lit", "neon-cyber", "warm-sunset", "dramatic"]
+export const SCENE_SHADOW_MODES: readonly SceneShadowMode[] = ["none", "soft", "crisp", "dramatic"]
+export const SCENE_REFLECTION_MODES: readonly SceneReflectionMode[] = ["none", "subtle", "metallic", "glass", "water"]
 export const DEFAULT_ASSETS_DIR = "assets/generated"
 export const DEFAULT_IMAGE_PROVIDER = "gemini"
 export const DEFAULT_IMAGE_MODEL = "gemini-nano-banana-3"
 
-export type ViewId = "story-map" | "paths" | "playtest" | "canvas" | "frames" | "agent"
-export const VIEWS: readonly ViewId[] = ["story-map", "paths", "playtest", "canvas", "frames", "agent"]
+export type ViewId = "story-map" | "paths" | "playtest" | "canvas" | "frames" | "assets" | "agent"
+export const VIEWS: readonly ViewId[] = ["story-map", "paths", "playtest", "canvas", "frames", "assets", "agent"]
 
 /** The canvas's look: paper (the default), dark, or whatever the OS uses. The rest of the app follows the OS. */
 export type CanvasTheme = "paper" | "dark" | "system"
@@ -264,8 +279,56 @@ export interface AssetJobOptions {
   aspectRatio?: ImageAspectRatio
   size?: ImageSizePreset
   background?: ImageBackground
+  format?: AssetOutputFormat
+  category?: AssetCategory
+  svgLayers?: boolean
+  colorFont?: AssetColorFontControl
+  sceneEffects?: AssetSceneEffects
   targetDir?: string
   fromVariant?: string
+}
+
+export interface AssetStudioTurnDTO extends AssetStudioTurn {
+  url: string
+  /** Sanitized SVG source when mimeType === "image/svg+xml". */
+  svg?: string
+  /** Parsed layers, live text nodes, and HEX palette when mimeType === "image/svg+xml". */
+  svgDoc?: SvgDocumentInfo
+}
+
+export interface AssetStudioSessionDTO {
+  id: string
+  title: string
+  createdAt: string
+  updatedAt: string
+  turns: AssetStudioTurnDTO[]
+}
+
+export interface StudioGenerateInput {
+  prompt: string
+  sessionId?: string
+  fromTurnId?: string
+  title?: string
+  provider?: string
+  model?: string
+  category?: AssetCategory
+  format?: AssetOutputFormat
+  svgLayers?: boolean
+  aspectRatio?: ImageAspectRatio
+  size?: ImageSizePreset
+  background?: ImageBackground
+  colorFont?: AssetColorFontControl
+  sceneEffects?: AssetSceneEffects
+  references?: string[]
+  useBrief?: boolean
+}
+
+export interface ProjectAssetFileDTO {
+  relPath: string
+  mimeType: ImageMimeType
+  sizeBytes: number
+  mtimeMs: number
+  url: string
 }
 
 export interface AgentStartRequest {
@@ -504,6 +567,16 @@ export interface RiverApi {
   assetJobRevise(jobId: string, opts?: AssetJobOptions): Promise<void>
   assetJobAccept(jobId: string, opts?: { variants?: string[]; outFile?: string; overwrite?: boolean }): Promise<void>
   assetJobDismiss(jobId: string, reason?: string): Promise<void>
+  // asset studio (dedicated sprite / sheet / layered SVG generator with multi-turn consistency)
+  assetStudioList(): Promise<AssetStudioSessionDTO[]>
+  assetStudioGet(sessionId: string): Promise<AssetStudioSessionDTO>
+  assetStudioGenerate(input: StudioGenerateInput): Promise<AssetStudioSessionDTO>
+  assetStudioSaveSvg(sessionId: string, turnId: string, svg: string): Promise<{ session: AssetStudioSessionDTO; turn: AssetStudioTurnDTO }>
+  assetStudioExport(sessionId: string, turnId: string, opts?: { outFile?: string; overwrite?: boolean }): Promise<{ file: string; url: string; session: AssetStudioSessionDTO }>
+  assetStudioPinToBoard(board: string, sessionId: string, turnId: string): Promise<CardDTO>
+  assetStudioDelete(sessionId: string): Promise<void>
+  assetStudioPickReference(): Promise<string | null>
+  assetStudioProjectFiles(): Promise<ProjectAssetFileDTO[]>
   // image generation settings
   imageGenStatus(): Promise<ImageGenStatus>
   setImageGenPrefs(prefs: ImageGenPrefsInput): Promise<ImageGenStatus>

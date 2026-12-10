@@ -1,8 +1,8 @@
-import { randomUUID } from "node:crypto"
-import { mkdir, readFile, writeFile } from "node:fs/promises"
-import { basename, dirname, join, relative, resolve, sep } from "node:path"
+import { createHash, randomUUID } from "node:crypto"
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises"
+import { basename, dirname, extname, join, relative, resolve, sep } from "node:path"
 import { type BrowserWindow, dialog, ipcMain } from "electron"
-import type { AgentEvent, AgentTurnRequest, ClaudeCodeStatus, JobAgentSettings, JobDeps, PermissionDecision, RunTurn, WritingJobDeps } from "@river/agent"
+import type { AgentEvent, AgentTurnRequest, AssetStudioSession, ClaudeCodeStatus, JobAgentSettings, JobDeps, PermissionDecision, RunTurn, WritingJobDeps } from "@river/agent"
 import { KNOWN_MODELS, isValidModel } from "@river/agent"
 import { createGodotAdapter, kitFileText, linesToRead } from "@river/adapter-godot"
 import {
@@ -20,14 +20,17 @@ import {
   type Story,
   type StoryWorkspace,
   DEFAULT_BOARD,
+  IMAGE_CARD_W,
   addPassage,
   addThread,
   captureShot,
   captureShots,
+  cardHeight,
   choiceTarget,
   contentPassages,
   createPlaytest,
   deletePassage,
+  ensureBoard,
   evalCond,
   exportStory,
   formatClosed,
@@ -47,9 +50,12 @@ import {
   loadSchema,
   loadStory,
   loadStoryWorkspace,
+  occupiedRects,
   openChoices,
+  parseSvgDocument,
   parseTwee3,
   pathsAnalysis,
+  placeRow,
   readBrief,
   readVoice,
   renamePassage,
@@ -58,6 +64,8 @@ import {
   restoreCheckpoint,
   runCheckData,
   safePath,
+  sanitizeSvg,
+  saveCard,
   saveStory,
   setPassagePositions,
   setPlanStatus,
@@ -72,8 +80,11 @@ import type {
   AgentStartRequest,
   AgentStatus,
   AssetJobOptions,
+  AssetStudioSessionDTO,
+  AssetStudioTurnDTO,
   CanvasTheme,
   CaptureDTO,
+  CardDTO,
   FramesDTO,
   ImageGenPrefsInput,
   ImageGenStatus,
@@ -81,8 +92,10 @@ import type {
   OpenStateDTO,
   PathsResultDTO,
   PlaySnapshot,
+  ProjectAssetFileDTO,
   ProjectInfo,
   StoryDTO,
+  StudioGenerateInput,
 } from "../shared/api"
 import { asciiLine } from "../shared/approval"
 import { type AssetApi, type JobApi, type WritingApi, loadAgent } from "./agent"
@@ -90,7 +103,7 @@ import { type Approvals, registerApproval } from "./approval"
 import { passageDTO, storyDTO } from "./dto"
 import { buildImageGenStatus } from "./imageGenPrefs"
 import * as settings from "./settings"
-import { boardHandlers, closeRowGap, jobLogFile, jobRevisable, lookingJobs } from "./board"
+import { boardHandlers, cardResolver, closeRowGap, jobLogFile, jobRevisable, lookingJobs, riverFileUrl } from "./board"
 import { type ProjectWatch, noteOwnWrite, watchProject } from "./watch"
 import { PermissionWaits } from "./permissions"
 import { StoryCache, staleStories, storyIdsFor } from "./storyCache"
@@ -814,6 +827,11 @@ export function registerIpc(windowGetter: () => BrowserWindow | null, opts: { jo
       aspectRatio: optsArg?.aspectRatio ?? status.defaults.aspectRatio,
       size: optsArg?.size ?? status.defaults.size,
       background: optsArg?.background ?? status.defaults.background,
+      ...(optsArg?.format ? { format: optsArg.format } : {}),
+      ...(optsArg?.category ? { category: optsArg.category } : {}),
+      ...(optsArg?.svgLayers !== undefined ? { svgLayers: optsArg.svgLayers } : {}),
+      ...(optsArg?.colorFont ? { colorFont: optsArg.colorFont } : {}),
+      ...(optsArg?.sceneEffects ? { sceneEffects: optsArg.sceneEffects } : {}),
       targetDir: optsArg?.targetDir ?? status.defaults.targetDir,
       ...(optsArg?.fromVariant ? { fromVariant: optsArg.fromVariant } : {}),
     }
@@ -834,6 +852,166 @@ export function registerIpc(windowGetter: () => BrowserWindow | null, opts: { jo
   })
   handle("assetJob:dismiss", async (jobId: string, reason?: string) => {
     await (await assetsApi()).dismissAssetJob(need().root, jobId, typeof reason === "string" && reason ? reason : undefined)
+  })
+
+  // Dedicated Asset Studio (multi-turn consistent sprites, sprite sheets, tilesets, props, FX, and editable SVG layers)
+  const hydrateStudioSession = async (p: Project, assets: AssetApi, session: AssetStudioSession): Promise<AssetStudioSessionDTO> => {
+    const turns: AssetStudioTurnDTO[] = await Promise.all(
+      session.turns.map(async (t) => {
+        const abs = assets.studioTurnFilePath(p.root, session.id, t.file)
+        const st = await stat(abs).catch(() => undefined)
+        const ver = st ? Math.round(st.mtimeMs) : Date.now()
+        const url = `${riverFileUrl(p, abs)}?v=${ver}`
+        if (t.mimeType === "image/svg+xml") {
+          const rawSvg = await readFile(abs, "utf8").catch(() => "")
+          const svg = rawSvg ? sanitizeSvg(rawSvg) : undefined
+          return { ...t, url, ...(svg ? { svg, svgDoc: parseSvgDocument(svg) } : {}) }
+        }
+        return { ...t, url }
+      }),
+    )
+    return { ...session, turns }
+  }
+
+  handle("assetStudio:list", async (): Promise<AssetStudioSessionDTO[]> => {
+    const p = need()
+    const assets = await assetsApi()
+    const sessions = await assets.listAssetSessions(p.root)
+    return Promise.all(sessions.map((s) => hydrateStudioSession(p, assets, s)))
+  })
+
+  handle("assetStudio:get", async (sessionId: string): Promise<AssetStudioSessionDTO> => {
+    const p = need()
+    const assets = await assetsApi()
+    const session = await assets.loadAssetSession(p.root, sessionId)
+    return hydrateStudioSession(p, assets, session)
+  })
+
+  handle("assetStudio:generate", async (input: StudioGenerateInput): Promise<AssetStudioSessionDTO> => {
+    const p = need()
+    const assets = await assetsApi()
+    const status = await imageGenStatus()
+    const provider = input.provider ?? status.provider
+    const storedKey = await settings.getImageApiKey(provider)
+    const model = input.model ?? (input.provider && input.provider !== status.provider ? undefined : status.model)
+    const res = await assets.generateStudioTurn(
+      {
+        workspaceRoot: p.root,
+        prompt: input.prompt,
+        ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+        ...(input.fromTurnId ? { fromTurnId: input.fromTurnId } : {}),
+        ...(input.title ? { title: input.title } : {}),
+        provider,
+        ...(model ? { model } : {}),
+        ...(storedKey ? { apiKey: storedKey } : {}),
+        ...(status.baseUrl ? { baseUrl: status.baseUrl } : {}),
+        ...(status.apiMode ? { apiMode: status.apiMode } : {}),
+        ...(input.category ? { category: input.category } : {}),
+        ...(input.format ? { format: input.format } : {}),
+        ...(input.svgLayers !== undefined ? { svgLayers: input.svgLayers } : {}),
+        aspectRatio: input.aspectRatio ?? status.defaults.aspectRatio,
+        size: input.size ?? status.defaults.size,
+        background: input.background ?? status.defaults.background,
+        ...(input.colorFont ? { colorFont: input.colorFont } : {}),
+        ...(input.sceneEffects ? { sceneEffects: input.sceneEffects } : {}),
+        ...(input.references?.length ? { references: input.references } : {}),
+        ...(input.useBrief !== undefined ? { useBrief: input.useBrief } : {}),
+      },
+      { signal: work.signal() },
+    )
+    return hydrateStudioSession(p, assets, res.session)
+  })
+
+  handle("assetStudio:saveSvg", async (sessionId: string, turnId: string, svg: string): Promise<{ session: AssetStudioSessionDTO; turn: AssetStudioTurnDTO }> => {
+    const p = need()
+    const assets = await assetsApi()
+    const updated = await assets.updateStudioTurnSvg(p.root, sessionId, turnId, svg)
+    const hydrated = await hydrateStudioSession(p, assets, updated.session)
+    const turn = hydrated.turns.find((t) => t.id === turnId) ?? hydrated.turns[hydrated.turns.length - 1]!
+    return { session: hydrated, turn }
+  })
+
+  handle("assetStudio:export", async (sessionId: string, turnId: string, exportOpts?: { outFile?: string; overwrite?: boolean }): Promise<{ file: string; url: string; session: AssetStudioSessionDTO }> => {
+    const p = need()
+    const assets = await assetsApi()
+    const res = await assets.saveStudioTurnToProject(p.root, sessionId, turnId, exportOpts ?? {})
+    const session = await hydrateStudioSession(p, assets, await assets.loadAssetSession(p.root, sessionId))
+    return { file: res.file, url: `${riverFileUrl(p, res.absPath)}?v=${Date.now()}`, session }
+  })
+
+  handle("assetStudio:pinToBoard", async (boardName: string, sessionId: string, turnId: string): Promise<CardDTO> => {
+    const p = need()
+    const assets = await assetsApi()
+    const session = await assets.loadAssetSession(p.root, sessionId)
+    const turn = session.turns.find((t) => t.id === turnId)
+    if (!turn) throw new Error(`Turn ${turnId} not found in session ${sessionId}.`)
+    let relPath = turn.exportedPaths?.at(-1)
+    if (relPath) {
+      const existsOnDisk = await stat(safePath(p, relPath)).then((s) => s.isFile(), () => false)
+      if (!existsOnDisk) relPath = undefined
+    }
+    if (!relPath) {
+      const exported = await assets.saveStudioTurnToProject(p.root, sessionId, turnId, { overwrite: true })
+      relPath = exported.file
+    }
+    const board = boardName || DEFAULT_BOARD
+    await ensureBoard(p.root, board)
+    const loadedBoard = await loadBoard(p.root, board)
+    const occupied = occupiedRects(loadedBoard)
+    const start = occupied.length ? { x: Math.min(...occupied.map((r) => r.x)), y: Math.max(...occupied.map((r) => r.y + r.h)) + 28 } : { x: 0, y: 0 }
+    const w = IMAGE_CARD_W
+    const [spot] = placeRow(start, [{ w, h: cardHeight({ kind: "asset", w }) }], occupied)
+    const saved = await saveCard(p.root, board, {
+      kind: "asset",
+      ref: relPath,
+      caption: turn.prompt.slice(0, 96),
+      x: spot!.x,
+      y: spot!.y,
+      w,
+      madeBy: "you",
+    })
+    return cardResolver(p)(saved)
+  })
+
+  handle("assetStudio:delete", async (sessionId: string): Promise<void> => {
+    await (await assetsApi()).deleteAssetSession(need().root, sessionId)
+  })
+
+  handle("assetStudio:pickReference", async (): Promise<string | null> => {
+    const p = need()
+    const win = getWindow()
+    const dialogOpts = {
+      title: "Attach reference image for style & consistency",
+      properties: ["openFile" as const],
+      filters: [{ name: "Images (PNG, JPEG, WebP)", extensions: ["png", "jpg", "jpeg", "webp"] }],
+    }
+    const res = win ? await dialog.showOpenDialog(win, dialogOpts) : await dialog.showOpenDialog(dialogOpts)
+    const picked = res.filePaths[0]
+    if (res.canceled || !picked) return null
+    const rel = relative(p.root, picked)
+    if (rel && !rel.startsWith("..") && !resolve(picked).startsWith("\\\\") && !rel.includes(":")) {
+      return rel.split(sep).join("/")
+    }
+    const ext = extname(picked).toLowerCase()
+    if (![".png", ".jpg", ".jpeg", ".webp"].includes(ext)) throw new Error("Reference images must be PNG, JPEG, or WebP.")
+    const bytes = await readFile(picked)
+    if (bytes.length > 4 * 1024 * 1024) throw new Error("Reference image exceeds 4 MB.")
+    const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 16)
+    const refsDir = join(p.root, ".river", "refs")
+    await mkdir(refsDir, { recursive: true })
+    const destName = `${hash}${ext}`
+    await writeFile(join(refsDir, destName), bytes)
+    return `.river/refs/${destName}`
+  })
+
+  handle("assetStudio:projectFiles", async (): Promise<ProjectAssetFileDTO[]> => {
+    const p = need()
+    const assets = await assetsApi()
+    const files = await assets.listProjectAssetFiles(p.root)
+    return files.map((f) => ({
+      ...f,
+      url: `${riverFileUrl(p, safePath(p, f.relPath))}?v=${Math.round(f.mtimeMs)}`,
+    }))
   })
   handle("job:get", async (jobId: string): Promise<JobDTO> => {
     const p = need()

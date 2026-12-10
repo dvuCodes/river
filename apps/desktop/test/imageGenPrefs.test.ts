@@ -93,11 +93,15 @@ describe("applyImageGenPrefsPatch", () => {
         envKeys: ["MOCK_KEY"],
         capabilities: {
           transparentBackground: false,
+          svgLayers: false,
+          colorFontControl: false,
+          adaptiveSceneEffects: false,
           referenceImages: false,
           maxReferenceImages: 0,
           multiTurnRevision: false,
           supportedSizes: ["1K"] as const,
           supportedAspectRatios: ["1:1"] as const,
+          supportedMimeTypes: ["image/png"] as const,
         },
       },
     ]
