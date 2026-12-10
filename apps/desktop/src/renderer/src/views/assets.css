@@ -296,6 +296,101 @@
   display: block;
 }
 
+.stage-img.is-fill {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.stage-img-wrap {
+  position: relative;
+  display: block;
+  line-height: 0;
+  flex-shrink: 0;
+}
+
+.sprite-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  user-select: none;
+}
+
+.sprite-overlay.is-draw-mode {
+  cursor: crosshair;
+}
+
+.sprite-box {
+  position: absolute;
+  padding: 0;
+  margin: 0;
+  background: rgb(56 189 248 / 0.06);
+  border: 1.5px dashed rgb(56 189 248 / 0.72);
+  border-radius: 2px;
+  cursor: pointer;
+  transition: background 110ms ease, border-color 110ms ease, box-shadow 110ms ease;
+}
+
+.sprite-box:hover {
+  background: rgb(0 245 212 / 0.12);
+  border-color: #00f5d4;
+}
+
+.sprite-box.is-selected {
+  background: rgb(0 245 212 / 0.14);
+  border: 2px solid #00f5d4;
+  box-shadow: 0 0 0 1px rgb(15 23 42 / 0.85), inset 0 0 0 1px rgb(15 23 42 / 0.4);
+}
+
+.sprite-box.is-draft {
+  pointer-events: none;
+  background: rgb(250 204 21 / 0.16);
+  border: 2px dashed #facc15;
+}
+
+.sprite-box-tag {
+  position: absolute;
+  top: -19px;
+  left: -1px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: rgb(15 23 42 / 0.88);
+  border: 1px solid rgb(56 189 248 / 0.6);
+  color: #e2e8f0;
+  font-size: 10px;
+  font-family: var(--mono);
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.sprite-box-tag.is-inside {
+  top: 2px;
+  left: 2px;
+}
+
+.sprite-box.is-selected .sprite-box-tag {
+  background: #00f5d4;
+  border-color: #00f5d4;
+  color: #09131c;
+}
+
+.sprite-box-tag b {
+  font-weight: 700;
+}
+
+.stage-slice-btn {
+  height: 24px;
+  padding: 0 8px;
+}
+
 .stage-svg-host {
   max-width: 100%;
   max-height: 100%;
@@ -655,6 +750,13 @@
   color: var(--text);
 }
 
+.btn-tiny.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
 .palette-row,
 .outline-pick {
   display: flex;
@@ -825,4 +927,168 @@
   background: var(--cond-soft);
   color: var(--text);
   font-size: 11.5px;
+}
+
+/* Sprite Slicer Panel */
+.slicer-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.slicer-mode-seg {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+
+.slicer-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.range-field {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) 36px;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+.range-field input[type="range"] {
+  width: 100%;
+  accent-color: var(--accent);
+}
+
+.range-field .mono {
+  text-align: right;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.flipbook-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.flipbook-canvas {
+  width: 136px;
+  height: 104px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  image-rendering: pixelated;
+  flex-shrink: 0;
+}
+
+.flipbook-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 11px;
+}
+
+.sprite-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.sprite-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--line-soft);
+  background: var(--card);
+  cursor: pointer;
+}
+
+.sprite-row:hover {
+  border-color: var(--line);
+}
+
+.sprite-row.is-on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.sprite-thumb {
+  width: 34px;
+  height: 34px;
+  border-radius: 4px;
+  border: 1px solid var(--line-soft);
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.sprite-thumb img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+
+.sprite-row-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sprite-name-input {
+  width: 100%;
+  height: 22px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.sprite-name-input:focus {
+  border-color: var(--accent);
+  background: var(--panel);
+  outline: none;
+}
+
+.sprite-row-dims {
+  font-size: 10px;
+  color: var(--muted);
+  padding-left: 5px;
+}
+
+.sprite-bounds-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.slicer-checks {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.slicer-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
