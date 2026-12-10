@@ -44,13 +44,25 @@ let root: string
 let prevKey: string | undefined
 const servers: ReturnType<typeof createServer>[] = []
 
-async function startGeminiStub() {
+async function startGeminiStub(opts: { svg?: string } = {}) {
   let count = 0
   const calls: Record<string, unknown>[] = []
   const server = createServer(async (req, res) => {
     const body = await readJsonBody(req)
     calls.push(body)
     count++
+    const wantsSvg = Boolean(opts.svg) && JSON.stringify(body).includes("SVG")
+    if (wantsSvg) {
+      res.writeHead(200, { "Content-Type": "application/json" })
+      res.end(
+        JSON.stringify({
+          id: `int_cli_${count}`,
+          status: "completed",
+          output_image: { mime_type: "image/svg+xml", data: Buffer.from(opts.svg!, "utf8").toString("base64") },
+        }),
+      )
+      return
+    }
     const png = makePng(512, 512, count)
     res.writeHead(200, { "Content-Type": "application/json" })
     res.end(
@@ -214,5 +226,137 @@ describe("river asset and asset-job CLI", { timeout: 60_000 }, () => {
     expect((await cli(["asset", "generate", root, "--prompt", "hi", "--out", "a.png", "--provider", "unknown"])).code).toBe(2)
     expect((await cli(["asset-job", "start", "--root", root, "--mark", "m_1", "--count", "9"])).code).toBe(2)
     expect((await cli(["asset-job", "revise", "--root", root, "--job", "j_1", "--from-variant", "z"])).code).toBe(2)
+  })
+
+  it("runs asset-studio list, generate, show, edit-svg, and save in text and --json modes", async () => {
+    const svgRaw = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 120"><g id="bg"><rect width="320" height="120" fill="#121622"/></g><g id="hud"><text font-family="Orbitron" fill="#00f5d4">HP 100</text></g></svg>`
+    const stub = await startGeminiStub({ svg: svgRaw })
+
+    const empty = await cli(["asset-studio", "list", root, "--json"])
+    expect(empty.code).toBe(0)
+    expect(JSON.parse(empty.out)).toEqual({ sessions: [] })
+
+    const gen = await cli([
+      "asset-studio",
+      "generate",
+      root,
+      "--prompt",
+      "Sci-fi HUD bar with live text",
+      "--title",
+      "HUD Bar",
+      "--format",
+      "svg",
+      "--category",
+      "ui",
+      "--palette",
+      "#00f5d4,#121622",
+      "--font",
+      "Orbitron",
+      "--typography",
+      "bold geometric",
+      "--atmosphere",
+      "crisp neon",
+      "--base-url",
+      stub.baseUrl,
+      "--json",
+    ])
+    expect(gen.code).toBe(0)
+    const genData = JSON.parse(gen.out) as {
+      session: { id: string; title: string; turns: { id: string }[] }
+      turn: { id: string; mimeType: string; index: number }
+      doc: { layers: { id: string }[]; texts: { text: string }[] }
+    }
+    expect(genData.session.title).toBe("HUD Bar")
+    expect(genData.turn.mimeType).toBe("image/svg+xml")
+    expect(genData.doc.layers.map((l) => l.id)).toEqual(["bg", "hud"])
+    expect(genData.doc.texts[0]?.text).toBe("HP 100")
+
+    const listedText = await cli(["asset-studio", "list", root])
+    expect(listedText.code).toBe(0)
+    expect(listedText.out).toContain(genData.session.id)
+    expect(listedText.out).toContain('"HUD Bar"')
+
+    const shown = await cli([
+      "asset-studio",
+      "show",
+      root,
+      "--session",
+      genData.session.id,
+      "--turn",
+      genData.turn.id,
+      "--json",
+    ])
+    expect(shown.code).toBe(0)
+    const shownData = JSON.parse(shown.out) as { svg: string; doc: { texts: { text: string }[] } }
+    expect(shownData.svg).toContain("HP 100")
+    expect(shownData.doc.texts[0]?.text).toBe("HP 100")
+
+    const edited = await cli([
+      "asset-studio",
+      "edit-svg",
+      root,
+      "--session",
+      genData.session.id,
+      "--turn",
+      genData.turn.id,
+      "--edits",
+      JSON.stringify({
+        layerVisibility: { bg: false },
+        colorMap: { "#00f5d4": "#ff3b5c" },
+        textEdits: { 0: { text: "SHIELD 250", fontFamily: "Press Start 2P" } },
+      }),
+      "--json",
+    ])
+    expect(edited.code).toBe(0)
+    const editData = JSON.parse(edited.out) as {
+      svg: string
+      doc: { layers: { id: string; visible: boolean }[]; texts: { text: string; fontFamily?: string }[] }
+    }
+    expect(editData.doc.layers.find((l) => l.id === "bg")?.visible).toBe(false)
+    expect(editData.doc.texts[0]?.text).toBe("SHIELD 250")
+    expect(editData.doc.texts[0]?.fontFamily).toBe("Press Start 2P")
+    expect(editData.svg).toContain("#ff3b5c")
+
+    const saved = await cli([
+      "asset-studio",
+      "save",
+      root,
+      "--session",
+      genData.session.id,
+      "--turn",
+      genData.turn.id,
+      "--out",
+      "assets/generated/hud_bar.svg",
+      "--json",
+    ])
+    expect(saved.code).toBe(0)
+    const savedData = JSON.parse(saved.out) as { file: string; mimeType: string; width: number; height: number }
+    expect(savedData).toMatchObject({ file: "assets/generated/hud_bar.svg", mimeType: "image/svg+xml", width: 320, height: 120 })
+    expect(readFileSync(path.join(root, "assets", "generated", "hud_bar.svg"), "utf8")).toContain("SHIELD 250")
+
+    // Multi-turn follow-up chains previousInteractionId.
+    const turn2 = await cli([
+      "asset-studio",
+      "generate",
+      root,
+      "--session",
+      genData.session.id,
+      "--prompt",
+      "Render a raster preview",
+      "--format",
+      "png",
+      "--base-url",
+      stub.baseUrl,
+      "--json",
+    ])
+    expect(turn2.code).toBe(0)
+    expect(stub.calls.at(-1)?.previous_interaction_id).toBe("int_cli_1")
+
+    // Usage errors exit 2.
+    expect((await cli(["asset-studio", "nope", root])).code).toBe(2)
+    expect((await cli(["asset-studio", "show", root])).code).toBe(2)
+    expect((await cli(["asset-studio", "generate", root])).code).toBe(2)
+    expect((await cli(["asset-studio", "edit-svg", root, "--session", genData.session.id, "--turn", genData.turn.id])).code).toBe(2)
+    expect((await cli(["asset-studio", "save", root, "--session", genData.session.id])).code).toBe(2)
   })
 })

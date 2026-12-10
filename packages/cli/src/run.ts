@@ -54,7 +54,7 @@ import {
   writeTwee3,
 } from "@river/core"
 import type { Diagnostic, EngineAdapter, Project, StateSchema, Story, StoryWorkspace, StringEntry } from "@river/core"
-import { cmdAsset, cmdAssetJob, cmdBoard, cmdCard, cmdJob, cmdMark, cmdWriteJob } from "./jobs"
+import { cmdAsset, cmdAssetJob, cmdAssetStudio, cmdBoard, cmdCard, cmdJob, cmdMark, cmdWriteJob } from "./jobs"
 
 export interface RunIo {
   /** Where normal output goes. Default: process.stdout. */
@@ -70,7 +70,7 @@ export interface RunIo {
 const HELP = `river <command> [dir] [options]
 
 [dir] is the game's root folder, the one that holds river.json. Give it as the argument after the command
-(after the subcommand for frames, captures, checkpoints, godot, voice, i18n, board, card, mark, job, write-job, asset-job and asset)
+(after the subcommand for frames, captures, checkpoints, godot, voice, i18n, board, card, mark, job, write-job, asset-job, asset and asset-studio)
 or as --root <dir>; the default is the current folder. Relative paths are read from the folder you ran river in.
 
 Story:
@@ -154,6 +154,15 @@ Storyboard (--board defaults to main):
   asset providers                          list registered AI image providers and their capabilities
   asset generate [dir] --prompt "..." --out <rel> [--ref <rel>]... [--provider ...] [--model ...] [--aspect ...] [--size ...] [--background ...] [--format png|svg|webp|jpeg] [--category ...] [--palette "#hex,..."] [--outline "#hex"] [--font "..."] [--lighting ...] [--shadows ...] [--reflections ...] [--surface-conform] [--no-brief] [--overwrite]
                                            generate one image asset directly into the project folder
+  asset-studio list [dir] [--json]         list multi-turn Asset Studio sessions
+  asset-studio show [dir] --session <id> [--turn <id>] [--json]
+                                           show an Asset Studio session or turn (including SVG layers/texts)
+  asset-studio generate [dir] --prompt "..." [--session <id>] [--from-turn <id>] [--title "..."] [--ref <rel>]... [asset options] [--no-brief] [--json]
+                                           generate or refine an Asset Studio turn
+  asset-studio edit-svg [dir] --session <id> --turn <id> (--edits <json> | --edits-file <path> | --svg <markup> | --svg-file <path>) [--json]
+                                           apply live layer/color/text edits to an SVG studio turn without an API call
+  asset-studio save [dir] --session <id> --turn <id> [--out <rel>] [--target-dir <rel>] [--overwrite] [--json]
+                                           export an Asset Studio turn into the game project's assets folder
 
 --model takes any model id (default claude-sonnet-5-5; for example claude-opus-5-5 or claude-haiku-4-5).
 `
@@ -267,6 +276,15 @@ export async function run(argv: string[], io: RunIo = {}): Promise<number> {
         reflections: { type: "string" },
         "surface-conform": { type: "boolean" },
         atmosphere: { type: "string" },
+        json: { type: "boolean" },
+        session: { type: "string" },
+        turn: { type: "string" },
+        "from-turn": { type: "string" },
+        title: { type: "string" },
+        edits: { type: "string" },
+        "edits-file": { type: "string" },
+        svg: { type: "string" },
+        "svg-file": { type: "string" },
         help: { type: "boolean", short: "h" },
       },
     })
@@ -448,6 +466,10 @@ export async function run(argv: string[], io: RunIo = {}): Promise<number> {
       case "asset": {
         const [sub, dir] = upTo(rest, 2, "asset <providers|generate> [dir]")
         return await cmdAsset(sub, { ...values, root: root(dir) }, out, err)
+      }
+      case "asset-studio": {
+        const [sub, dir] = upTo(rest, 2, "asset-studio <list|show|generate|edit-svg|save> [dir]")
+        return await cmdAssetStudio(sub, { ...values, root: root(dir), cwd }, out, err)
       }
       default:
         err.line(`river: unknown command "${cmd}"`)
