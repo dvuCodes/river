@@ -1,10 +1,12 @@
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react"
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { CheckDataResult, Diagnostic } from "@river/core"
-import type { PassageDTO, ProjectInfo, StoryDTO } from "../../../shared/api"
+import type { PassageDTO, PlaySnapshot, ProjectInfo, StoryDTO } from "../../../shared/api"
 import { NarrativeQaPanel } from "../components/NarrativeQaPanel"
 import { StoryMap } from "../components/StoryMap"
-import { cx, errorText, useSmokeReady } from "../util"
+import { cx, errorText, isSmoke, useSmokeReady } from "../util"
 import { buildLintAgentPrompt, buildPassageAgentPrompt } from "./narrativeHelpers"
+import { PathsView } from "./PathsView"
+import { PlaytestView } from "./PlaytestView"
 
 const SEVERITY_ORDER = { error: 0, warn: 1, info: 2 } as const
 
@@ -576,6 +578,12 @@ function LintPanel(props: {
   )
 }
 
+type SyncState =
+  | { kind: "idle" }
+  | { kind: "syncing" }
+  | { kind: "synced"; outFile: string; passageCount: number }
+  | { kind: "blocked"; errorCount: number; message: string }
+
 export function StoryMapView(props: {
   stories: string[]
   storyRel: string
@@ -585,9 +593,16 @@ export function StoryMapView(props: {
   selectedId: string | undefined
   onSelect(id: string | undefined): void
   onStoryChanged(story: StoryDTO): void
+  onAutoExported?(): void
   onProjectUpdated?(project: ProjectInfo, nextStoryRel?: string): void
   onAskAgent?(prompt: string): void
   onPlayFrom(name: string): void
+  playSnap?: PlaySnapshot | null
+  setPlaySnap?(s: PlaySnapshot | null): void
+  playReq?: { from?: string | undefined; nonce: number }
+  playStartedNonce?: number | null
+  setPlayStartedNonce?(n: number): void
+  storyStale?: boolean
   externalFocus?: { storyRel?: string | undefined; id: string; nonce: number } | undefined
   /** The canvas board that pins go to. */
   board: string
@@ -604,9 +619,16 @@ export function StoryMapView(props: {
     selectedId,
     onSelect,
     onStoryChanged,
+    onAutoExported,
     onProjectUpdated,
     onAskAgent,
     onPlayFrom,
+    playSnap = null,
+    setPlaySnap,
+    playReq = { nonce: 0 },
+    playStartedNonce = null,
+    setPlayStartedNonce,
+    storyStale = false,
     externalFocus,
     board,
     hasCheckData,
@@ -615,11 +637,78 @@ export function StoryMapView(props: {
   const [focus, setFocus] = useState<{ id: string; nonce: number }>()
   const [mapReady, setMapReady] = useState(false)
   const [qaOpen, setQaOpen] = useState(false)
+  const [pathsOpen, setPathsOpen] = useState(false)
+  const [playtestOpen, setPlaytestOpen] = useState(false)
+  const [localPlayReq, setLocalPlayReq] = useState<{ from?: string | undefined; nonce: number }>(playReq)
+  const [syncState, setSyncState] = useState<SyncState>({ kind: "idle" })
   const [addPrefill, setAddPrefill] = useState<{ name: string; nonce: number } | undefined>()
   const [importStatus, setImportStatus] = useState<{ ok: boolean; text: string } | null>(null)
   const saveTimer = useRef<number | undefined>(undefined)
   const pendingMoves = useRef<{ rel: string; positions: Record<string, [number, number]> } | null>(null)
+  const syncSeqRef = useRef(0)
   useSmokeReady("story-map", active && mapReady && Boolean(story))
+
+  const lintErrorCount = useMemo(
+    () => (story ? story.diagnostics.filter((d) => d.severity === "error").length : 0),
+    [story],
+  )
+
+  useEffect(() => {
+    setSyncState({ kind: "idle" })
+  }, [storyRel])
+
+  const triggerAutoExport = useCallback(
+    async (nextStory: StoryDTO) => {
+      const seq = ++syncSeqRef.current
+      const errCount = nextStory.diagnostics.filter((d) => d.severity === "error").length
+      if (errCount > 0) {
+        setSyncState({
+          kind: "blocked",
+          errorCount: errCount,
+          message: `Blocked by ${errCount} lint error${errCount === 1 ? "" : "s"}`,
+        })
+        return
+      }
+      setSyncState({ kind: "syncing" })
+      try {
+        const res = await window.river.autoExportStory(storyRel)
+        if (seq !== syncSeqRef.current) return
+        if (res.ok) {
+          setSyncState({ kind: "synced", outFile: res.outFile, passageCount: res.passageCount })
+          onAutoExported?.()
+        } else {
+          setSyncState({ kind: "blocked", errorCount: res.errorCount, message: res.message })
+        }
+      } catch (err) {
+        if (seq !== syncSeqRef.current) return
+        setSyncState({ kind: "blocked", errorCount: 1, message: errorText(err) })
+      }
+    },
+    [storyRel, onAutoExported],
+  )
+
+  const handleStorySaved = useCallback(
+    (nextStory: StoryDTO) => {
+      onStoryChanged(nextStory)
+      void triggerAutoExport(nextStory)
+    },
+    [onStoryChanged, triggerAutoExport],
+  )
+
+  const askAgentFixLint = useCallback(() => {
+    if (!onAskAgent || !story) return
+    const errs = story.diagnostics.filter((d) => d.severity === "error")
+    if (errs.length === 1 && errs[0]) {
+      const passageName = errs[0].passageId ? story.passages.find((p) => p.id === errs[0]!.passageId)?.name : undefined
+      onAskAgent(buildLintAgentPrompt(storyRel, errs[0], passageName))
+      return
+    }
+    const list = errs
+      .slice(0, 12)
+      .map((d) => `- [${d.code}] ${d.message}${d.passageId ? ` (passage ${d.passageId})` : ""}`)
+      .join("\n")
+    onAskAgent(`Fix the ${errs.length} lint error${errs.length === 1 ? "" : "s"} in ${storyRel} so it can export cleanly to the game:\n\n${list}`)
+  }, [onAskAgent, story, storyRel])
 
   const lastExternalFocusRef = useRef<number | null>(null)
   useEffect(() => {
@@ -630,6 +719,7 @@ export function StoryMapView(props: {
     if (!story.passages.some((p) => p.id === externalFocus.id)) return
     lastExternalFocusRef.current = externalFocus.nonce
     setQaOpen(false)
+    setPathsOpen(false)
     setFocus({ id: externalFocus.id, nonce: externalFocus.nonce })
   }, [externalFocus, story, storyRel])
 
@@ -638,6 +728,24 @@ export function StoryMapView(props: {
     onSelect(id)
     setFocus({ id, nonce: Date.now() })
   }
+  const effectivePlayReq = playReq.nonce > localPlayReq.nonce ? playReq : localPlayReq
+  const playFromPassage = (name: string) => {
+    if (isSmoke || !setPlaySnap || !setPlayStartedNonce) {
+      onPlayFrom(name)
+      return
+    }
+    setLocalPlayReq((r) => ({ from: name, nonce: Math.max(r.nonce, playReq.nonce) + 1 }))
+    setPathsOpen(false)
+    setPlaytestOpen(true)
+  }
+  const displaySync: SyncState =
+    lintErrorCount > 0
+      ? {
+          kind: "blocked",
+          errorCount: lintErrorCount,
+          message: `Blocked by ${lintErrorCount} lint error${lintErrorCount === 1 ? "" : "s"}`,
+        }
+      : syncState
   // Drags are saved into the story file's passage headers, debounced; moves in quick succession are merged.
   const flushMoves = () => {
     window.clearTimeout(saveTimer.current)
@@ -665,6 +773,31 @@ export function StoryMapView(props: {
             {story.title} · {story.passages.length} passages
           </span>
         )}
+        {story && displaySync.kind === "syncing" && (
+          <span className="sync-pill is-syncing" data-sync-status="syncing" title="Exporting story JSON to game">
+            ◌ Syncing…
+          </span>
+        )}
+        {story && displaySync.kind === "synced" && (
+          <span
+            className="sync-pill is-synced"
+            data-sync-status="synced"
+            title={`Exported ${displaySync.passageCount} passages to ${displaySync.outFile}`}
+          >
+            ● Synced to game
+          </span>
+        )}
+        {story && displaySync.kind === "blocked" && (
+          <button
+            type="button"
+            className="sync-pill is-blocked"
+            data-sync-status="blocked"
+            onClick={askAgentFixLint}
+            title={`${displaySync.message}. Click to ask Agent to fix.`}
+          >
+            ● Blocked ({displaySync.errorCount} lint error{displaySync.errorCount === 1 ? "" : "s"})
+          </button>
+        )}
         {importStatus && (
           <span className={cx("tb-status", !importStatus.ok && "is-err")} title={importStatus.text} onClick={() => setImportStatus(null)}>
             {importStatus.text}
@@ -691,7 +824,7 @@ export function StoryMapView(props: {
             story={story}
             prefill={addPrefill}
             onAdded={(next, id) => {
-              onStoryChanged(next)
+              handleStorySaved(next)
               if (id) {
                 onSelect(id)
                 // The map lays the new card out on the next render; center on it after that.
@@ -699,6 +832,32 @@ export function StoryMapView(props: {
               }
             }}
           />
+        )}
+        {story && (
+          <button
+            className={cx("btn", pathsOpen && "is-on")}
+            data-action="toggle-paths-overlay"
+            onClick={() => {
+              setPathsOpen((v) => !v)
+              setPlaytestOpen(false)
+            }}
+            title="Inspect all branching paths and state filters in an overlay"
+          >
+            Paths
+          </button>
+        )}
+        {story && setPlaySnap && setPlayStartedNonce && (
+          <button
+            className={cx("btn", playtestOpen && "is-on")}
+            data-action="toggle-playtest-drawer"
+            onClick={() => {
+              setPlaytestOpen((v) => !v)
+              setPathsOpen(false)
+            }}
+            title="Open live Playtest drawer side-by-side with the Story Map"
+          >
+            Playtest
+          </button>
         )}
         {story && (
           <button
@@ -712,7 +871,7 @@ export function StoryMapView(props: {
         )}
         {story && <ExportButton storyRel={storyRel} />}
         {hasCheckData && <CheckDataButton />}
-        <button className="btn btn-primary" disabled={!selected} onClick={() => selected && onPlayFrom(selected.name)}>
+        <button className="btn btn-primary" disabled={!selected} onClick={() => selected && playFromPassage(selected.name)}>
           ▶ Play from here
         </button>
       </StoryToolbar>
@@ -726,36 +885,91 @@ export function StoryMapView(props: {
           <p>Loading story…</p>
         </div>
       ) : (
-        <div className={cx("mapview", (selected || qaOpen) && "has-inspector")}>
-          <div className="map-col">
-            <div className="map-wrap">
-              <StoryMap
-                story={story}
-                selectedId={selectedId}
-                onSelect={onSelect}
-                onMoved={onMoved}
-                onCreateMissing={(missingName) => setAddPrefill({ name: missingName, nonce: Date.now() })}
-                focus={focus}
-                onReady={() => setMapReady(true)}
-              />
-              <MapLegend />
+        <div className="story-stage-body">
+          <div className={cx("mapview", (selected || qaOpen) && "has-inspector")}>
+            <div className="map-col">
+              <div className="map-wrap">
+                <StoryMap
+                  story={story}
+                  selectedId={selectedId}
+                  onSelect={onSelect}
+                  onMoved={onMoved}
+                  onCreateMissing={(missingName) => setAddPrefill({ name: missingName, nonce: Date.now() })}
+                  focus={focus}
+                  onReady={() => setMapReady(true)}
+                />
+                <MapLegend />
+              </div>
+              <LintPanel diagnostics={story.diagnostics} story={story} storyRel={storyRel} onPick={goto} onAskAgent={onAskAgent} />
             </div>
-            <LintPanel diagnostics={story.diagnostics} story={story} storyRel={storyRel} onPick={goto} onAskAgent={onAskAgent} />
+            {qaOpen ? (
+              <NarrativeQaPanel storyRel={storyRel} story={story} onFocusPassage={goto} onClose={() => setQaOpen(false)} />
+            ) : (
+              selected && (
+                <Inspector
+                  key={selected.id}
+                  passage={selected}
+                  storyRel={storyRel}
+                  board={board}
+                  onSaved={handleStorySaved}
+                  onAskAgent={onAskAgent}
+                  onClose={() => onSelect(undefined)}
+                />
+              )
+            )}
           </div>
-          {qaOpen ? (
-            <NarrativeQaPanel storyRel={storyRel} story={story} onFocusPassage={goto} onClose={() => setQaOpen(false)} />
-          ) : (
-            selected && (
-              <Inspector
-                key={selected.id}
-                passage={selected}
-                storyRel={storyRel}
-                board={board}
-                onSaved={onStoryChanged}
-                onAskAgent={onAskAgent}
-                onClose={() => onSelect(undefined)}
-              />
-            )
+          {pathsOpen && (
+            <div className="story-overlay" role="dialog" aria-label="Paths overlay">
+              <div className="story-overlay-head">
+                <span className="story-overlay-title">Paths</span>
+                <span className="tb-spacer" />
+                <button type="button" className="btn" onClick={() => setPathsOpen(false)}>
+                  Close Paths
+                </button>
+              </div>
+              <div className="story-overlay-body">
+                <PathsView
+                  active={false}
+                  stories={stories}
+                  storyRel={storyRel}
+                  onStory={onStory}
+                  story={story}
+                  selectedId={selectedId}
+                  onSelect={(id) => {
+                    onSelect(id)
+                  }}
+                />
+              </div>
+            </div>
+          )}
+          {playtestOpen && setPlaySnap && setPlayStartedNonce && (
+            <aside className="story-playtest-drawer" aria-label="Playtest drawer">
+              <div className="story-overlay-head">
+                <span className="story-overlay-title">Playtest</span>
+                <span className="tb-spacer" />
+                <button type="button" className="icon-btn" onClick={() => setPlaytestOpen(false)} aria-label="Close playtest drawer">
+                  ×
+                </button>
+              </div>
+              <div className="story-overlay-body">
+                <PlaytestView
+                  active={false}
+                  stories={stories}
+                  storyRel={storyRel}
+                  onStory={onStory}
+                  story={story}
+                  snap={playSnap}
+                  setSnap={setPlaySnap}
+                  startReq={effectivePlayReq}
+                  startedNonce={playStartedNonce}
+                  setStartedNonce={setPlayStartedNonce}
+                  storyStale={storyStale && playSnap !== null}
+                  onEditPassage={(passageId) => {
+                    goto(passageId)
+                  }}
+                />
+              </div>
+            </aside>
           )}
         </div>
       )}
