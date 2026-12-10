@@ -3,7 +3,15 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { afterAll, describe, expect, it } from "vitest"
-import { conceptScriptProblem, KIT_API, lintConceptScript, renderConcept } from "../src/index"
+import {
+  conceptScriptProblem,
+  KIT_API,
+  KIT_LEGACY_SHAPE_FUNCTIONS,
+  KIT_PRIMITIVE_API,
+  KIT_PRIMITIVE_FUNCTIONS,
+  lintConceptScript,
+  renderConcept,
+} from "../src/index"
 import { KIT_GD } from "../src/kit"
 
 const script = (body: string[]) => ["extends RefCounted", "", "func draw(img: Image) -> void:", ...body.map((l) => `\t${l}`), ""].join("\n")
@@ -81,6 +89,16 @@ describe("Kit API", () => {
 
   it("keeps the sample scene within the 40 lines the prompt asks for", () => {
     expect(PARK.trimEnd().split("\n").length).toBeLessThanOrEqual(40)
+  })
+
+  it("separates generic 2D drawing primitives from legacy park-walk convenience shapes while preserving full KIT_API compatibility", () => {
+    expect(KIT_LEGACY_SHAPE_FUNCTIONS).toEqual(["person", "dog", "tree"])
+    for (const legacy of KIT_LEGACY_SHAPE_FUNCTIONS) {
+      expect(KIT_PRIMITIVE_FUNCTIONS).not.toContain(legacy)
+      expect(KIT_PRIMITIVE_API).not.toContain(`Kit.${legacy}(`)
+      expect(KIT_API).toContain(`Kit.${legacy}(`)
+    }
+    expect([...KIT_PRIMITIVE_FUNCTIONS, ...KIT_LEGACY_SHAPE_FUNCTIONS]).toEqual(kitNames)
   })
 
   it("holds the Kit to River's review, not the agent lint: the Kit itself uses static, which agent scripts may not", () => {

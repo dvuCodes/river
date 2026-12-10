@@ -7,7 +7,16 @@ import { fileURLToPath } from "node:url"
 import type { EngineAdapter, Project, ShotDef } from "@river/core"
 
 export { conceptScriptProblem, lintConceptScript, renderConcept, type RenderConceptRequest } from "./concept"
-export { KIT_API, KIT_FILE, kitFileAction, kitFileText } from "./kit"
+export {
+  KIT_API,
+  KIT_FILE,
+  KIT_LEGACY_SHAPE_API,
+  KIT_LEGACY_SHAPE_FUNCTIONS,
+  KIT_PRIMITIVE_API,
+  KIT_PRIMITIVE_FUNCTIONS,
+  kitFileAction,
+  kitFileText,
+} from "./kit"
 export { linesToRead, type LineToRead } from "./reading"
 
 /** Absolute path to the bundled Godot 4 runtime addon (`addons/river/`). */
