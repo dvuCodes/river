@@ -9,7 +9,7 @@ for (const stream of [process.stdout, process.stderr]) {
   })
 }
 
-// `pnpm -C <river> river lint ../game` runs this from River's folder; pnpm keeps the caller's folder in INIT_CWD.
+// Package managers that preserve the caller's folder in INIT_CWD let relative paths resolve from the caller's directory.
 const fromRiverScript = process.env.npm_package_name === "river-monorepo" && process.env.npm_lifecycle_event === "river"
 const cwd = fromRiverScript && process.env.INIT_CWD ? process.env.INIT_CWD : process.cwd()
 

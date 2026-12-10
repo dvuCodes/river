@@ -29,7 +29,7 @@ The storyboard is a canvas of passage cards, notes and images. You leave request
 - **AI image asset generation & Asset Studio** (`asset-artist`) provides both a dedicated **Assets** studio tab in the sidebar and storyboard mark generation using Google Gemini's **Nano Banana 3** (`gemini-nano-banana-3`) as the baseline provider. It supports editable layered SVG output (`image/svg+xml` with live `<g>` layer toggling/reordering, `<text>` copy/font edits, and HEX palette swapping with zero extra API calls), native RGBA alpha transparency with checkerboard previews and pixel-crisp scaling, multi-turn edit consistency (`previous_interaction_id` plus parent turn image chaining), exact HEX color and font control, and adaptive scene effects (dynamic shadows, reflections, lighting, and surface conformance). Configure `GEMINI_API_KEY` in the environment or save an encrypted key under Settings → **Image generation (Assets)**, and set project-wide defaults under `imageGen` in `river.json`. Generated options stage in `.river/assets/sessions/` or `.river/jobs/<id>/` until saved to the project folder (default `assets/generated/`) or pinned onto Canvas.
 - **Claude Code**, through `river-mcp`, takes the other requests: it claims a mark, reads the story, brief, and voice bible, answers with notes and images, and hands drawing, writing, or asset generation requests to River's job runners. See [packages/mcp/README.md](packages/mcp/README.md) to set it up, including on Windows and for headless `claude -p` runs.
 
-From the terminal: `river lint`, `river pacing`, `river table-read`, `river simulate`, `river voice`, `river godot install-runtime`, `river capture --all`, `river checkpoints prune`, `river card add`, `river mark ...`, `river job ...`, `river write-job ...`, `river asset ...`, and `river asset-job ...` (`pnpm river --help` lists them all).
+From the terminal: `river lint`, `river pacing`, `river table-read`, `river simulate`, `river voice`, `river godot install-runtime`, `river capture --all`, `river checkpoints prune`, `river card add`, `river mark ...`, `river job ...`, `river write-job ...`, `river asset ...`, and `river asset-job ...` (`bun run river --help` lists them all).
 
 ## Set up a game
 
@@ -42,14 +42,14 @@ Early development. See `examples/park-walk` for a small story.
 ## Development
 
 ```sh
-pnpm install
+bun install
 # if apps/desktop cannot find Electron, fetch its binary once:
-#   node node_modules/.pnpm/electron@*/node_modules/electron/install.js
-pnpm typecheck
-pnpm test
-pnpm river lint examples/park-walk
-pnpm --filter @river/desktop build
-pnpm --filter @river/desktop exec electron .   # RIVER_PROJECT=<game repo> to open one
+#   node apps/desktop/node_modules/electron/install.js
+bun run typecheck
+bun run test
+bun run river lint examples/park-walk
+bun --filter @river/desktop build
+bun --cwd apps/desktop electron .   # RIVER_PROJECT=<game repo> to open one
 ```
 
 ## Licence

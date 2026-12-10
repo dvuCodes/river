@@ -2,10 +2,19 @@
   "name": "river-monorepo",
   "private": true,
   "type": "module",
-  "packageManager": "pnpm@10.20.0",
+  "packageManager": "bun@1.3.12",
   "engines": { "node": ">=22" },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "trustedDependencies": [
+    "electron",
+    "esbuild"
+  ],
   "scripts": {
-    "typecheck": "pnpm -r --if-present typecheck",
+    "dev": "bun --cwd apps/desktop dev",
+    "typecheck": "bun run --filter '*' --if-present typecheck",
     "test": "vitest run",
     "river": "tsx packages/cli/src/main.ts"
   },

@@ -35,7 +35,7 @@ describe("the river executable", { timeout: 60_000 }, () => {
     expect([code, stderr]).toEqual([0, ""])
   })
 
-  it("reads paths from the caller's folder when pnpm -C runs River's script", async () => {
+  it("reads paths from the caller's folder when bun --cwd runs River's script", async () => {
     const game = bigProject()
     const child = river(["lint"], { INIT_CWD: game, npm_package_name: "river-monorepo", npm_lifecycle_event: "river" })
     let stdout = ""
