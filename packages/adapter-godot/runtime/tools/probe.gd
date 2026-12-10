@@ -190,7 +190,7 @@ func _run() -> void:
 			snapshots.append(snap)
 			snap_index += 1
 		else:
-			var msg: String = "step %d: unknown op %s" % [step_idx, op]
+			var msg: String = "step %d: unknown op %s (expected one of: wait_frames, action_press, action_release, set_prop, call, snapshot)" % [step_idx, op if not op.is_empty() else "<missing>"]
 			errors.append(msg)
 			step_results.append({ "index": step_idx, "op": op, "ok": false, "error": msg })
 

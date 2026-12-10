@@ -634,7 +634,12 @@ function buildManifest(name: string, template: InitTemplate): RiverManifest {
       stories: "stories",
       state: "stories/state.json",
       export: "stories/export",
-      adapter: {},
+      adapter: {
+        godot: {
+          bin: "$GODOT_BIN",
+          project: ".",
+        },
+      },
       shots: [
         {
           id: "title",

@@ -385,21 +385,38 @@ function buildGenerateContentRequest(req: ImageGenerateInput, model: string, api
   }
 }
 
-function extractApiError(bodyText: string, apiKey: string): string {
+function parseApiErrorPayload(bodyText: string, apiKey: string): { detail: string; reason?: string } {
   try {
     const parsed = JSON.parse(bodyText) as unknown
-    if (isRecord(parsed) && isRecord(parsed.error) && typeof parsed.error.message === "string") {
-      return sanitizeMessage(parsed.error.message, apiKey)
+    const envelope = Array.isArray(parsed) ? parsed[0] : parsed
+    if (isRecord(envelope) && isRecord(envelope.error)) {
+      const errObj = envelope.error
+      let reason: string | undefined
+      if (Array.isArray(errObj.details)) {
+        for (const item of errObj.details) {
+          if (isRecord(item) && typeof item.reason === "string" && item.reason.trim()) {
+            reason = item.reason.trim()
+            break
+          }
+        }
+      }
+      const message = typeof errObj.message === "string" ? sanitizeMessage(errObj.message, apiKey) : sanitizeMessage(bodyText, apiKey)
+      return { detail: message, ...(reason ? { reason } : {}) }
     }
   } catch {
     // Fall through to raw clipped body text.
   }
-  return sanitizeMessage(bodyText, apiKey)
+  return { detail: sanitizeMessage(bodyText, apiKey) }
 }
 
 function mapHttpError(status: number, bodyText: string, apiKey: string): Error {
-  const detail = extractApiError(bodyText, apiKey)
-  if (status === 401 || status === 403) {
+  const { detail, reason } = parseApiErrorPayload(bodyText, apiKey)
+  const isInvalidKey =
+    status === 401 ||
+    status === 403 ||
+    reason === "API_KEY_INVALID" ||
+    /api key not valid/i.test(detail)
+  if (isInvalidKey) {
     return new Error(
       `Google Gemini rejected the API key (HTTP ${status}). Check your key in Settings or GEMINI_API_KEY.${detail ? ` (${detail})` : ""}`,
     )

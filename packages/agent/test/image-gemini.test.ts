@@ -273,10 +273,31 @@ describe("image provider registry and Gemini Nano Banana 3", () => {
     }
     expect(leaked).toBe(false)
 
-    const { baseUrl: badImageUrl } = await startStubServer((_req, res) => {
+    const { baseUrl: badImageUrl } = await startStubServer((req, res) => {
+      if (req.headers["x-fail"] === "400-key-array") {
+        res.writeHead(400, { "Content-Type": "application/json" })
+        res.end(
+          JSON.stringify([
+            {
+              error: {
+                code: 400,
+                message: `API key not valid. Please pass a valid API key. (${secret})`,
+                status: "INVALID_ARGUMENT",
+                details: [{ reason: "API_KEY_INVALID" }],
+              },
+            },
+          ]),
+        )
+        return
+      }
       res.writeHead(200, { "Content-Type": "application/json" })
       res.end(JSON.stringify({ id: "int_bad", status: "completed", output_image: { mime_type: "image/png", data: Buffer.from("not-png").toString("base64") } }))
     })
+    await expect(
+      generateImage({ prompt: "x" }, { apiKey: secret, baseUrl: badImageUrl }, {
+        fetch: (url, init) => fetch(url, { ...init, headers: { ...(init?.headers as Record<string, string>), "x-fail": "400-key-array" } }),
+      }),
+    ).rejects.toThrow(/rejected the API key \(HTTP 400\).*API key not valid.*\[redacted\]/)
     await expect(generateImage({ prompt: "x" }, { apiKey: secret, baseUrl: badImageUrl })).rejects.toThrow(/invalid or unsupported image bytes/)
 
     const ac = new AbortController()
