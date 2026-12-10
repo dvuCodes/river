@@ -6,17 +6,23 @@
 import { createPlaytest } from "../play/playtest"
 import { onceKey } from "../story/choice"
 import { choiceTarget, contentPassages, createStoryIndex } from "../story/model"
-import type { StateSchema, Story } from "../story/types"
+import type { StateSchema, Story, VarDecl } from "../story/types"
 
 export interface SimulationOptions {
   /** Games to play. Default 200. */
   runs?: number
   /** PRNG seed; the same seed gives the same report. Default 1. */
   seed?: number
-  /** Choices and storylet draws per game before it counts as "max-steps". Default 100. */
+  /** Choices, interrupts, and storylet draws per game before it counts as "max-steps". Default 100. */
   maxSteps?: number
-  /** Draw a storylet when no choice is open. Default true. */
+  /** Draw a storylet when no choice is open (and probabilistically when `storyletDrawChance > 0`). Default true. */
   includeStorylets?: boolean
+  /** Sample `engine: true` variables on each step so engine-gated paths and interrupts are exercised. Default true. */
+  sampleEngineVars?: boolean
+  /** Probability in [0, 1] of triggering an open manual `[interrupt]` on a step. Default 0.2. */
+  interruptChance?: number
+  /** Probability in [0, 1] of drawing an open `[storylet]` on a step even when regular choices are open. Default 0. */
+  storyletDrawChance?: number
 }
 
 export type SimulatedVar =
@@ -56,19 +62,50 @@ export function mulberry32(seed: number): () => number {
   }
 }
 
+function clampProbability(value: number | undefined, fallback: number): number {
+  if (value === undefined || !Number.isFinite(value)) return fallback
+  return Math.max(0, Math.min(1, value))
+}
+
+function sampleEngineVar(decl: VarDecl, rng: () => number): number | string | boolean {
+  switch (decl.type) {
+    case "bool":
+      return rng() < 0.5
+    case "enum":
+      return decl.values[Math.floor(rng() * decl.values.length)]!
+    case "int": {
+      const lo = decl.min ?? (decl.max !== undefined ? Math.min(decl.max, decl.initial ?? decl.max) - 100 : (decl.initial ?? 0) - 100)
+      const hi = decl.max ?? Math.max(lo, decl.initial ?? lo) + 100
+      if (hi <= lo) return Math.trunc(lo)
+      return Math.floor(rng() * (hi - lo + 1)) + lo
+    }
+    case "number": {
+      const lo = decl.min ?? (decl.max !== undefined ? Math.min(decl.max, decl.initial ?? decl.max) - 100 : (decl.initial ?? 0) - 100)
+      const hi = decl.max ?? Math.max(lo, decl.initial ?? lo) + 100
+      if (hi <= lo) return lo
+      return lo + rng() * (hi - lo)
+    }
+  }
+}
+
 /**
- * Play `runs` random games from the start. At each step a game takes one of the open choices at random (a `@return`
- * only inside a detour); with none open it draws a storylet when one is open, else it is a dead end. A game ends at a
- * passage with @end (an `@auto` interrupt or a storylet with @end counts), or after `maxSteps`.
+ * Play `runs` random games from the start. At each step a game samples any `engine: true` variables (when enabled),
+ * may trigger an open manual `[interrupt]` (by `interruptChance`), and otherwise takes an open choice at random
+ * (or draws an open `[storylet]` by `storyletDrawChance`, or unconditionally when no choice is open). A game ends
+ * at a passage with @end (an interrupt or storylet with @end counts), at a dead end, or after `maxSteps`.
  */
 export function simulateStory(story: Story, schema: StateSchema, opts?: SimulationOptions): SimulationReport {
   const runs = Math.max(0, Math.floor(opts?.runs ?? 200))
   const seed = opts?.seed ?? 1
   const maxSteps = opts?.maxSteps ?? 100
   const includeStorylets = opts?.includeStorylets !== false
+  const sampleEngine = opts?.sampleEngineVars !== false
+  const interruptChance = clampProbability(opts?.interruptChance, 0.2)
+  const storyletDrawChance = clampProbability(opts?.storyletDrawChance, 0)
   const rng = mulberry32(seed)
   const index = createStoryIndex(story)
   const passages = contentPassages(story)
+  const engineEntries = sampleEngine ? Object.entries(schema).filter(([, decl]) => decl.engine === true) : []
 
   const endings = new Map<string, number>()
   let deadEnds = 0
@@ -92,6 +129,20 @@ export function simulateStory(story: Story, schema: StateSchema, opts?: Simulati
         maxStepsHit++
         break
       }
+      if (engineEntries.length > 0) {
+        for (const [name, decl] of engineEntries) {
+          pt.setVar(name, sampleEngineVar(decl, rng))
+        }
+      }
+      if (interruptChance > 0) {
+        const openInterrupts = pt.interrupts().filter((i) => i.open && !i.passage.auto)
+        if (openInterrupts.length > 0 && rng() < interruptChance) {
+          const pick = openInterrupts[Math.floor(rng() * openInterrupts.length)]!
+          pt.interrupt(pick.passage.id)
+          steps++
+          continue
+        }
+      }
       let inDetour: boolean | undefined
       const open = pt.choices().filter((c) => {
         if (!c.open) return false
@@ -102,6 +153,12 @@ export function simulateStory(story: Story, schema: StateSchema, opts?: Simulati
         return inDetour
       })
       if (open.length > 0) {
+        if (includeStorylets && storyletDrawChance > 0 && pt.storylets().some((s) => s.open) && rng() < storyletDrawChance) {
+          if (pt.drawStorylet(rng)) {
+            steps++
+            continue
+          }
+        }
         const pick = open[Math.floor(rng() * open.length)]!
         taken.add(onceKey(here.id, pick.index))
         pt.choose(pick.index)

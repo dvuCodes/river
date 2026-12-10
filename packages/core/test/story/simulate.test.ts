@@ -134,11 +134,104 @@ describe("simulateStory", () => {
     expect(r.finalState.gold).toEqual({ type: "int", min: 0, max: 0, avg: 0 })
   })
 
-  it("plays the park-walk example to its endings", () => {
+  it("plays the park-walk example to its endings and exercises engine-gated manual interrupts", () => {
     const { story: s, schema: sch } = loadExample()
     const r = simulateStory(s, sch, { runs: 100 })
     expect(r.endings.length).toBeGreaterThan(0)
     expect(r.endings.reduce((n, e) => n + e.count, 0) + r.deadEnds + r.maxStepsHit).toBe(100)
+    expect(r.passageVisits.loud_bang!.runs).toBeGreaterThan(0)
+  })
+
+  it("samples engine: true variables across number, int, bool and enum unless disabled", () => {
+    const engineSchema: StateSchema = {
+      noise: { type: "number", min: 0, max: 100, initial: 0, engine: true },
+      level: { type: "int", min: 1, max: 5, initial: 1, engine: true },
+      rain: { type: "bool", initial: false, engine: true },
+      weather: { type: "enum", values: ["sun", "storm"], initial: "sun", engine: true },
+    }
+    const s = story(
+      ":: A",
+      "--",
+      "[[Quiet->EndA]] @when noise < 50",
+      "[[Loud->EndB]] @when noise >= 50 and level >= 3 and rain and weather == storm",
+      "[[Always->EndA]]",
+      "",
+      ":: EndA",
+      "@end",
+      "--",
+      "",
+      ":: EndB",
+      "@end",
+      "--",
+    )
+    const on = simulateStory(s, engineSchema, { runs: 200, seed: 11 })
+    expect(on.passageVisits.endb!.runs).toBeGreaterThan(0)
+    expect(on.finalState.level).toMatchObject({ type: "int" })
+    expect((on.finalState.level as { min: number; max: number }).min).toBeGreaterThanOrEqual(1)
+    expect((on.finalState.level as { min: number; max: number }).max).toBeLessThanOrEqual(5)
+
+    const off = simulateStory(s, engineSchema, { runs: 100, seed: 11, sampleEngineVars: false })
+    expect(off.passageVisits.endb!.runs).toBe(0)
+    expect(off.neverVisitedPassages).toEqual(["endb"])
+  })
+
+  it("triggers open manual [interrupt] passages probabilistically and respects interruptChance", () => {
+    const s = story(
+      ":: A",
+      "--",
+      "[[Step->B]]",
+      "",
+      ":: B",
+      "@end",
+      "--",
+      "",
+      ":: Ambush [interrupt]",
+      "@when gold == 0",
+      "--",
+      "[[Escape->@return]]",
+      "[[Surrender->Caught]]",
+      "",
+      ":: Caught",
+      "@end",
+      "--",
+    )
+    const r = simulateStory(s, schema, { runs: 200, seed: 5 })
+    expect(r.passageVisits.ambush!.runs).toBeGreaterThan(0)
+    expect(r.passageVisits.caught!.runs).toBeGreaterThan(0)
+
+    const disabled = simulateStory(s, schema, { runs: 50, seed: 5, interruptChance: 0 })
+    expect(disabled.passageVisits.ambush!.runs).toBe(0)
+    expect(disabled.neverVisitedPassages).toEqual(["ambush", "caught"])
+
+    const always = simulateStory(s, schema, { runs: 20, seed: 5, interruptChance: 1 })
+    expect(always.passageVisits.ambush!.runs).toBe(20)
+  })
+
+  it("draws open [storylet] passages on hub passages with open choices when storyletDrawChance > 0", () => {
+    const s = story(
+      ":: A",
+      "--",
+      "[[Wait->A]]",
+      "[[Leave->Home]]",
+      "",
+      ":: Home",
+      "@end",
+      "--",
+      "",
+      ":: Squirrel [storylet]",
+      "@cooldown 2",
+      "--",
+      "[[Carry on->@return]]",
+    )
+    const none = simulateStory(s, schema, { runs: 50, seed: 9 })
+    expect(none.passageVisits.squirrel!.runs).toBe(0)
+
+    const withDraw = simulateStory(s, schema, { runs: 100, seed: 9, storyletDrawChance: 0.4 })
+    expect(withDraw.passageVisits.squirrel!.runs).toBeGreaterThan(0)
+    expect(withDraw.endings.find((e) => e.passageId === "home")!.count).toBeGreaterThan(0)
+
+    const off = simulateStory(s, schema, { runs: 50, seed: 9, includeStorylets: false, storyletDrawChance: 1 })
+    expect(off.passageVisits.squirrel!.runs).toBe(0)
   })
 })
 
