@@ -315,7 +315,7 @@ describe("unifiedDiff", () => {
       ["--- a/f", "+++ b/f", "@@ -1,5 +1,5 @@", " 1", "-2", "+two", " 3", " 4", " 5", "@@ -8,5 +8,5 @@", " 8", " 9", " 10", "-11", "+eleven", " 12", ""].join("\n"),
     )
     expect(unifiedDiff(a, a.replace(/\n/g, "\r\n"))).toBe("")
-    expect(unifiedDiff("", "x\n", "f")).toBe("--- a/f\n+++ b/f\n@@ -0,0 +1 @@\n+x\n")
+    expect(unifiedDiff("", "x\n", "f")).toBe("--- a/f\n+++ b/f\n@@ -0,0 +1,1 @@\n+x\n")
   })
 })
 
