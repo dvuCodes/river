@@ -1,9 +1,9 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { app, safeStorage } from "electron"
-import type { AgentBackend, AgentModel, GeminiApiMode, ImageProviderInfo } from "@river/agent"
+import type { AgentBackend, AgentModel, GeminiApiMode, ImageProviderInfo, ThinkingLevel } from "@river/agent"
 import { applyImageGenPrefsPatch, type StoredImageGenPrefs } from "./imageGenPrefs"
-import { parseModel, parseSelfCheckModel, storedModel, storedSelfCheckModel } from "./modelPrefs"
+import { parseModel, parseSelfCheckModel, parseThinkingLevel, storedModel, storedSelfCheckModel, storedThinkingLevel } from "./modelPrefs"
 import { CANVAS_THEMES, type CanvasTheme, type ImageGenDefaults, type ImageGenPrefsInput } from "../shared/api"
 
 /**
@@ -19,6 +19,10 @@ interface Settings {
   selfCheckModel?: AgentModel
   /** The `claude` executable, when it is not on PATH. */
   claudePath?: string
+  /** The `gemini` executable, when it is not on PATH. */
+  geminiPath?: string
+  /** Thinking depth for reasoning-capable backends (e.g. "gemini-api"). Default: "high". */
+  thinkingLevel?: ThinkingLevel
   canvasTheme?: CanvasTheme
   /** False turns off the look at a job's renders after they are drawn. On unless set to false. */
   selfCheck?: boolean
@@ -35,7 +39,7 @@ interface Settings {
 
 const file = () => join(app.getPath("userData"), "river-settings.json")
 
-const BACKENDS: readonly AgentBackend[] = ["api-key", "claude-code"]
+const BACKENDS: readonly AgentBackend[] = ["api-key", "claude-code", "gemini-api", "gemini-cli"]
 
 export interface AgentPrefs {
   /** Undefined until the user picks one; main then picks a default from what is available. */
@@ -44,23 +48,36 @@ export interface AgentPrefs {
   /** Undefined: self-check turns use the job's own model. */
   selfCheckModel?: AgentModel
   claudePath?: string
+  geminiPath?: string
+  thinkingLevel: ThinkingLevel
   selfCheck: boolean
 }
 
 export function getAgentPrefs(): AgentPrefs {
   const s = read()
+  const backend = s.backend && BACKENDS.includes(s.backend) ? s.backend : undefined
   const selfCheckModel = storedSelfCheckModel(s.selfCheckModel)
   return {
-    ...(s.backend && BACKENDS.includes(s.backend) ? { backend: s.backend } : {}),
-    model: storedModel(s.model),
+    ...(backend ? { backend } : {}),
+    model: storedModel(s.model, backend),
     ...(selfCheckModel ? { selfCheckModel } : {}),
     ...(s.claudePath ? { claudePath: s.claudePath } : {}),
+    ...(s.geminiPath ? { geminiPath: s.geminiPath } : {}),
+    thinkingLevel: storedThinkingLevel(s.thinkingLevel),
     selfCheck: s.selfCheck !== false,
   }
 }
 
 /** `selfCheckModel: ""` clears it back to the job's own model. */
-export function setAgentPrefs(p: { backend?: AgentBackend; model?: AgentModel; selfCheckModel?: AgentModel; claudePath?: string; selfCheck?: boolean }): void {
+export function setAgentPrefs(p: {
+  backend?: AgentBackend
+  model?: AgentModel
+  selfCheckModel?: AgentModel
+  claudePath?: string
+  geminiPath?: string
+  thinkingLevel?: ThinkingLevel
+  selfCheck?: boolean
+}): void {
   const s = read()
   if (p.backend !== undefined) {
     if (!BACKENDS.includes(p.backend)) throw new Error(`Unknown backend ${String(p.backend)}`)
@@ -76,6 +93,14 @@ export function setAgentPrefs(p: { backend?: AgentBackend; model?: AgentModel; s
     const t = p.claudePath.trim()
     if (t) s.claudePath = t
     else delete s.claudePath
+  }
+  if (p.geminiPath !== undefined) {
+    const t = p.geminiPath.trim()
+    if (t) s.geminiPath = t
+    else delete s.geminiPath
+  }
+  if (p.thinkingLevel !== undefined) {
+    s.thinkingLevel = parseThinkingLevel(p.thinkingLevel)
   }
   if (p.selfCheck !== undefined) {
     if (typeof p.selfCheck !== "boolean") throw new Error("selfCheck is true or false")
@@ -239,4 +264,25 @@ export function clearImageApiKey(provider: string): void {
   if (Object.keys(rest).length > 0) s.imageApiKeysEnc = rest
   else delete s.imageApiKeysEnc
   write(s)
+}
+
+/** Shared encrypted Gemini API key (same store as Asset Studio's "gemini" image provider, plus env fallback). */
+export function hasGeminiApiKey(): boolean {
+  return hasImageApiKey("gemini") || Boolean(process.env["GEMINI_API_KEY"]?.trim() || process.env["GOOGLE_API_KEY"]?.trim())
+}
+
+/** Decrypted Gemini API key for the "gemini-api" backend, falling back to GEMINI_API_KEY / GOOGLE_API_KEY env vars. */
+export async function getGeminiApiKey(): Promise<string | undefined> {
+  const stored = await getImageApiKey("gemini")
+  if (stored) return stored
+  const envKey = process.env["GEMINI_API_KEY"]?.trim() || process.env["GOOGLE_API_KEY"]?.trim()
+  return envKey || undefined
+}
+
+export function setGeminiApiKey(key: string): Promise<void> {
+  return setImageApiKey("gemini", key)
+}
+
+export function clearGeminiApiKey(): void {
+  clearImageApiKey("gemini")
 }

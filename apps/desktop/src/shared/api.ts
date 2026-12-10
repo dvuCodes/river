@@ -3,16 +3,21 @@
  * runtime code from @river/core (it pulls in fs and child_process), only types.
  */
 import type {
+  ActiveContext,
   AgentBackend,
   AgentEvent,
   AgentMode,
   AgentModel,
   AssetStudioTurn,
+  AudioKind,
+  AudioProviderInfo,
   ClaudeCodeStatus,
   GeminiApiMode,
+  GeminiCliStatus,
   ImageProviderInfo,
   PermissionDecision,
   PermissionRequest,
+  ThinkingLevel,
   WritingTakeView,
 } from "@river/agent"
 import type {
@@ -20,12 +25,15 @@ import type {
   GodotProjectInspection,
 } from "@river/adapter-godot"
 import type {
+  ApplyWorktreeChangesResult,
   AssetCategory,
   AssetColorFontControl,
   AssetOutputFormat,
   AssetSceneEffects,
   Card,
   ChangePlan,
+  ChatThread,
+  ChatThreadMeta,
   CheckDataResult,
   Checkpoint,
   Edge,
@@ -40,6 +48,7 @@ import type {
   Diagnostic,
   GameState,
   PacingReport,
+  PassageBindingInfo,
   PromoteThreadResult,
   ReviewStatus,
   ReviewThread,
@@ -52,6 +61,7 @@ import type {
   StateSchema,
   SvgDocumentInfo,
   Transcript,
+  WorktreeFileChange,
 } from "@river/core"
 
 export const IMAGE_ASPECT_RATIOS: readonly ImageAspectRatio[] = ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"]
@@ -83,6 +93,8 @@ export interface ProjectInfo {
   shots: ShotDef[]
   /** river.json names a checkData command (the Story map's Check data button runs it). */
   hasCheckData?: boolean
+  /** True when `index.html` exists in `project.root` for live web preview. */
+  hasWebPreview?: boolean
   /** Project could not be loaded: the message, with root set to the folder tried. */
   error?: string
 }
@@ -122,8 +134,14 @@ export interface StoryDTO {
   diagnostics: Diagnostic[]
   /** passage id -> [x, y] from the passage header metadata {"position":"x,y"}. Passages without one are absent. */
   positions: Record<string, [number, number]>
+  /** Engine-facing bindings (shot, cues, engine-owned schema vars) keyed by passage id. */
+  bindings: Record<string, PassageBindingInfo>
   schema: StateSchema
 }
+
+export type StoryAutoExportResult =
+  | { ok: true; outFile: string; passageCount: number }
+  | { ok: false; errorCount: number; message: string }
 
 export interface PathDTO {
   steps: { passageId: string; choiceIndex?: number }[]
@@ -219,21 +237,31 @@ export interface AgentStatus {
   available: boolean
   reason?: string
   hasKey: boolean
+  hasGeminiKey?: boolean
   encryptionAvailable: boolean
   /** The backend turns use: the saved choice, or a default (Claude Code when it is installed and signed in). */
   backend: AgentBackend
   /** True when the user picked the backend (false: it is the default). */
   backendChosen: boolean
   model: AgentModel
-  /** Models River knows by name (@river/agent KNOWN_MODELS), for the pickers. Any other safe model id is accepted too. */
+  /** Models for the active backend, for the pickers. Any other safe model id is accepted too. */
   knownModels: AgentModel[]
+  /** Known Claude models (@river/agent CLAUDE_MODELS). */
+  claudeModels?: string[]
+  /** Known Gemini models (@river/agent GEMINI_MODELS). */
+  geminiModels?: string[]
+  /** Thinking depth for reasoning-capable backends (e.g. "gemini-api"). */
+  thinkingLevel?: ThinkingLevel
   /** The model for self-check turns (the look at renders, the table read). Absent: the job's own model. */
   selfCheckModel?: AgentModel
   claudePath?: string
+  geminiPath?: string
   /** After Godot renders a job's scripts, one more short turn looks at the pictures and may rewrite the note and captions. */
   selfCheck: boolean
   /** Only installed / version / loggedIn / authMethod / subscriptionType. Null while unknown. */
   claudeCode: ClaudeCodeStatus | null
+  /** Only installed / version / loggedIn / models / error. Null while unknown. */
+  geminiCli?: GeminiCliStatus | null
 }
 
 export interface AgentPrefsUpdate {
@@ -243,6 +271,9 @@ export interface AgentPrefsUpdate {
   selfCheckModel?: AgentModel
   /** Empty string clears it (use PATH). */
   claudePath?: string
+  /** Empty string clears it (use PATH). */
+  geminiPath?: string
+  thinkingLevel?: ThinkingLevel
   selfCheck?: boolean
 }
 
@@ -353,6 +384,33 @@ export interface AgentStartRequest {
   threadId?: string
   planId?: string
   sessionId?: string
+  activeContext?: ActiveContext
+  thinkingLevel?: ThinkingLevel
+}
+
+export interface ProjectAudioFileDTO {
+  relPath: string
+  url: string
+  sizeBytes: number
+  mtimeMs: number
+  ext: string
+}
+
+export interface AudioGenerateInput {
+  prompt: string
+  kind: AudioKind
+  outRelPath: string
+  provider?: string
+  durationS?: number
+  seed?: number
+  overwrite?: boolean
+}
+
+export interface AudioGenerateResultDTO {
+  outFile: string
+  url: string
+  durationS: number
+  provider: string
 }
 
 /** Pixel size of an image, read from its header so the card has its final height before the image loads. */
@@ -575,6 +633,8 @@ export interface RiverApi {
   deletePassage(rel: string, passageId: string): Promise<StoryDTO>
   /** Write the story's JSON export to `<manifest export folder>/<stem>.json`. */
   exportStory(rel: string): Promise<{ outFile: string; passageCount: number }>
+  /** Export the story to `<manifest export folder>/<stem>.json` when it has 0 lint errors. */
+  autoExportStory(rel: string): Promise<StoryAutoExportResult>
   /** Run river.json's checkData command after a fresh export of every story. */
   checkData(): Promise<CheckDataResult>
   // playtest
@@ -701,13 +761,31 @@ export interface RiverApi {
   restoreCheckpoint(ref: string): Promise<void>
   setApiKey(key: string): Promise<AgentStatus>
   clearApiKey(): Promise<AgentStatus>
+  saveGeminiKey(key: string): Promise<AgentStatus>
+  clearGeminiKey(): Promise<AgentStatus>
   setAgentPrefs(p: AgentPrefsUpdate): Promise<AgentStatus>
+  setThinkingLevel(level: ThinkingLevel): Promise<AgentStatus>
+  setGeminiPath(path: string): Promise<AgentStatus>
   canvasTheme(): Promise<CanvasTheme>
   setCanvasTheme(t: CanvasTheme): Promise<void>
-  /** Re-run `claude auth status` (on window focus, or the Refresh button). */
+  /** Re-run `claude auth status` and `gemini --version` (on window focus, or the Refresh button). */
   refreshAgentStatus(): Promise<AgentStatus>
   /** Open a new terminal window running `claude auth login`. */
   openClaudeSignIn(): Promise<void>
+  /** Open a new terminal window running `gemini` for Google AI Pro/Ultra OAuth sign-in. */
+  openGeminiSignIn(): Promise<void>
+  // persistent agent chats (.river/chats/)
+  chatsList(): Promise<ChatThreadMeta[]>
+  chatsLoad(id: string): Promise<ChatThread | null>
+  chatsSave(thread: ChatThread): Promise<ChatThread>
+  chatsDelete(id: string): Promise<boolean>
+  // worktree diff & apply
+  worktreeDiff(branch: string): Promise<WorktreeFileChange[]>
+  worktreeApply(branch: string, files?: string[]): Promise<ApplyWorktreeChangesResult>
+  // audio generation & listing
+  audioProviders(): Promise<AudioProviderInfo[]>
+  audioList(): Promise<ProjectAudioFileDTO[]>
+  audioGenerate(input: AudioGenerateInput): Promise<AudioGenerateResultDTO>
   /** Open an https:// URL in the user's default browser. */
   openExternal(url: string): Promise<void>
   // events from main; each returns an unsubscribe function

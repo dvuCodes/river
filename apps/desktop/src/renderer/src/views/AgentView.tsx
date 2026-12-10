@@ -287,6 +287,8 @@ function ToolRow({ item }: { item: ToolItem }) {
 export const BACKEND_LABEL: Record<AgentBackend, string> = {
   "claude-code": "Claude Code (your Claude sign-in)",
   "api-key": "Anthropic API key",
+  "gemini-cli": "Gemini CLI (Google AI Pro / Ultra)",
+  "gemini-api": "Gemini API (GEMINI_API_KEY)",
 }
 
 const PLAN_NAME: Record<string, string> = { max: "Max", pro: "Pro", team: "Team", enterprise: "Enterprise", free: "Free" }

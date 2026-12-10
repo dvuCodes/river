@@ -1,10 +1,24 @@
 import { spawn } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises"
+import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises"
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path"
 import { type BrowserWindow, dialog, ipcMain, shell } from "electron"
-import type { AgentEvent, AgentTurnRequest, AssetStudioSession, ClaudeCodeStatus, JobAgentSettings, JobDeps, PermissionDecision, RunTurn, WritingJobDeps, WritingTakeView } from "@river/agent"
-import { KNOWN_MODELS, isValidModel } from "@river/agent"
+import type {
+  AgentEvent,
+  AgentTurnRequest,
+  AssetStudioSession,
+  AudioProviderInfo,
+  ClaudeCodeStatus,
+  GeminiCliStatus,
+  JobAgentSettings,
+  JobDeps,
+  PermissionDecision,
+  RunTurn,
+  ThinkingLevel,
+  WritingJobDeps,
+  WritingTakeView,
+} from "@river/agent"
+import { CLAUDE_MODELS, GEMINI_MODELS, isValidModel } from "@river/agent"
 import {
   buildGodotSpriteFramesTres,
   checkGodotProject,
@@ -16,8 +30,11 @@ import {
   linesToRead,
 } from "@river/adapter-godot"
 import {
+  type ApplyWorktreeChangesResult,
   type Capture,
   type ChangePlan,
+  type ChatThread,
+  type ChatThreadMeta,
   type CheckDataResult,
   type Checkpoint,
   type Diagnostic,
@@ -31,10 +48,12 @@ import {
   type StateSchema,
   type Story,
   type StoryWorkspace,
+  type WorktreeFileChange,
   DEFAULT_BOARD,
   IMAGE_CARD_W,
   addPassage,
   addThread,
+  applyWorktreeChanges,
   boardDir,
   briefPath,
   captureShot,
@@ -43,7 +62,9 @@ import {
   choiceTarget,
   contentPassages,
   createPlaytest,
+  deleteChat,
   deletePassage,
+  diffJobWorktree,
   ensureBoard,
   evalCond,
   exportStory,
@@ -60,11 +81,13 @@ import {
   lintStoryInWorkspace,
   listBoards,
   listCaptures,
+  listChats,
   listCheckpoints,
   listPlans,
   listStories,
   listThreads,
   loadBoard,
+  loadChat,
   loadJob,
   loadMark,
   loadProject,
@@ -92,6 +115,7 @@ import {
   sampleTranscripts,
   sanitizeSvg,
   saveCard,
+  saveChat,
   saveStory,
   setPassagePositions,
   setPlanStatus,
@@ -112,6 +136,8 @@ import type {
   AssetJobOptions,
   AssetStudioSessionDTO,
   AssetStudioTurnDTO,
+  AudioGenerateInput,
+  AudioGenerateResultDTO,
   CanvasTheme,
   CaptureDTO,
   CardDTO,
@@ -130,15 +156,17 @@ import type {
   PathsResultDTO,
   PlaySnapshot,
   ProjectAssetFileDTO,
+  ProjectAudioFileDTO,
   ProjectDocsDTO,
   ProjectInfo,
   ProjectInitRequest,
+  StoryAutoExportResult,
   StoryDTO,
   StudioGenerateInput,
 } from "../shared/api"
 import { asciiLine } from "../shared/approval"
 import { defaultSpriteFramesPath, defaultStoryFileName, projectSlug, validateStateSchema } from "../shared/stateSchema"
-import { type AssetApi, type JobApi, type WritingApi, loadAgent } from "./agent"
+import { type AssetApi, type AudioApi, type JobApi, type WritingApi, loadAgent } from "./agent"
 import { type Approvals, registerApproval } from "./approval"
 import { passageDTO, storyDTO } from "./dto"
 import { validateExternalUrl } from "./externalUrl"
@@ -206,16 +234,21 @@ async function projectInfo(): Promise<ProjectInfo | null> {
   if (!project) {
     return projectError ? { root: projectError.root, name: "", board: DEFAULT_BOARD, engine: "", stories: [], shots: [], error: projectError.message } : null
   }
-  const boards = await listBoards(project.root)
+  const [boards, stories, hasWebPreview] = await Promise.all([
+    listBoards(project.root),
+    listStories(project),
+    stat(join(project.root, "index.html")).then((s) => s.isFile(), () => false),
+  ])
   const last = settings.getLastBoard(project.root)
   return {
     root: project.root,
     name: project.manifest.name,
     board: last && boards.includes(last) ? last : boards.includes(DEFAULT_BOARD) || boards.length === 0 ? DEFAULT_BOARD : boards[0]!,
     engine: project.manifest.engine,
-    stories: await listStories(project),
+    stories,
     shots: project.manifest.shots,
     ...(project.manifest.checkData ? { hasCheckData: true } : {}),
+    ...(hasWebPreview ? { hasWebPreview: true } : {}),
   }
 }
 
@@ -419,14 +452,17 @@ const tracked =
 /** Last `claude auth status` result (allowlisted fields only; never written to disk). */
 let claudeCache: ClaudeCodeStatus | null = null
 let claudeCheck: Promise<ClaudeCodeStatus | null> | undefined
-const CLAUDE_STATUS_TIMEOUT_MS = 20_000
+/** Last `gemini --version` result (never reads or stores OAuth tokens). */
+let geminiCache: GeminiCliStatus | null = null
+let geminiCheck: Promise<GeminiCliStatus | null> | undefined
+const CLI_STATUS_TIMEOUT_MS = 20_000
 
 async function claudeStatus(refresh: boolean): Promise<ClaudeCodeStatus | null> {
   if (claudeCache && !refresh) return claudeCache
   claudeCheck ??= (async () => {
     const agent = await loadAgent()
     if (!agent.claudeStatus) return null
-    const timeout = new Promise<null>((r) => setTimeout(() => r(null), CLAUDE_STATUS_TIMEOUT_MS))
+    const timeout = new Promise<null>((r) => setTimeout(() => r(null), CLI_STATUS_TIMEOUT_MS))
     const s = await Promise.race([agent.claudeStatus(settings.getAgentPrefs().claudePath).catch(() => null), timeout])
     if (s) claudeCache = s
     return claudeCache
@@ -436,34 +472,82 @@ async function claudeStatus(refresh: boolean): Promise<ClaudeCodeStatus | null> 
   return claudeCheck
 }
 
-async function agentStatus(refreshClaude = false): Promise<AgentStatus> {
+async function geminiStatus(refresh: boolean): Promise<GeminiCliStatus | null> {
+  if (geminiCache && !refresh) return geminiCache
+  geminiCheck ??= (async () => {
+    const agent = await loadAgent()
+    if (!agent.geminiStatus) return null
+    const timeout = new Promise<null>((r) => setTimeout(() => r(null), CLI_STATUS_TIMEOUT_MS))
+    const s = await Promise.race([agent.geminiStatus(settings.getAgentPrefs().geminiPath).catch(() => null), timeout])
+    if (s) geminiCache = s
+    return geminiCache
+  })().finally(() => {
+    geminiCheck = undefined
+  })
+  return geminiCheck
+}
+
+async function agentStatus(refreshCli = false): Promise<AgentStatus> {
   const agent = await loadAgent()
   const prefs = settings.getAgentPrefs()
-  const claudeCode = await claudeStatus(refreshClaude)
-  const fallback = claudeCode?.installed && claudeCode.loggedIn ? "claude-code" : "api-key"
+  const [claudeCode, geminiCli] = await Promise.all([claudeStatus(refreshCli), geminiStatus(refreshCli)])
+  const hasGeminiKey = settings.hasGeminiApiKey()
+  const fallback =
+    claudeCode?.installed && claudeCode.loggedIn
+      ? "claude-code"
+      : geminiCli?.installed && geminiCli.loggedIn
+        ? "gemini-cli"
+        : hasGeminiKey
+          ? "gemini-api"
+          : "api-key"
+  const backend = prefs.backend ?? fallback
+  const claudeModels = [...CLAUDE_MODELS]
+  const geminiModels = [...GEMINI_MODELS]
   return {
     available: Boolean(agent.start),
     ...(agent.reason ? { reason: agent.reason } : {}),
     hasKey: settings.hasApiKey(),
+    hasGeminiKey,
     encryptionAvailable: await settings.encryptionAvailable(),
-    backend: prefs.backend ?? fallback,
+    backend,
     backendChosen: prefs.backend !== undefined,
     model: prefs.model,
-    knownModels: [...KNOWN_MODELS],
+    knownModels: backend === "gemini-api" || backend === "gemini-cli" ? geminiModels : claudeModels,
+    claudeModels,
+    geminiModels,
+    thinkingLevel: prefs.thinkingLevel,
     ...(prefs.selfCheckModel ? { selfCheckModel: prefs.selfCheckModel } : {}),
     ...(prefs.claudePath ? { claudePath: prefs.claudePath } : {}),
+    ...(prefs.geminiPath ? { geminiPath: prefs.geminiPath } : {}),
     selfCheck: prefs.selfCheck,
     claudeCode,
+    geminiCli,
   }
 }
 
-type TurnAuth = Pick<AgentTurnRequest, "backend" | "apiKey" | "claudePath">
+type TurnAuth = Pick<AgentTurnRequest, "backend" | "apiKey" | "claudePath" | "geminiApiKey" | "geminiBaseUrl" | "geminiPath" | "thinkingLevel">
 
 async function turnAuth(status: AgentStatus): Promise<TurnAuth> {
   if (status.backend === "api-key") {
     const apiKey = await settings.getApiKey()
     if (!apiKey) throw new Error("Add an Anthropic API key in Settings first.")
     return { backend: "api-key", apiKey }
+  }
+  if (status.backend === "gemini-api") {
+    const geminiApiKey = await settings.getGeminiApiKey()
+    if (!geminiApiKey) throw new Error("Add a Gemini API key in Settings (or set GEMINI_API_KEY) first.")
+    const imgPrefs = settings.getImageGenPrefs()
+    const geminiBaseUrl = (!imgPrefs.provider || imgPrefs.provider === "gemini") && imgPrefs.baseUrl ? imgPrefs.baseUrl : undefined
+    return {
+      backend: "gemini-api",
+      geminiApiKey,
+      apiKey: geminiApiKey,
+      ...(geminiBaseUrl ? { geminiBaseUrl } : {}),
+      thinkingLevel: status.thinkingLevel ?? "high",
+    }
+  }
+  if (status.backend === "gemini-cli") {
+    return { backend: "gemini-cli", ...(status.geminiPath ? { geminiPath: status.geminiPath } : {}) }
   }
   return { backend: "claude-code", ...(status.claudePath ? { claudePath: status.claudePath } : {}) }
 }
@@ -484,6 +568,12 @@ async function assetsApi(): Promise<AssetApi> {
   const agent = await loadAgent()
   if (!agent.assets) throw new Error(agent.assetsReason ?? "Asset generation is unavailable.")
   return agent.assets
+}
+
+async function audioApi(): Promise<AudioApi> {
+  const agent = await loadAgent()
+  if (!agent.audio) throw new Error(agent.audioReason ?? "Audio generation is unavailable.")
+  return agent.audio
 }
 
 async function imageGenStatus(): Promise<ImageGenStatus> {
@@ -927,6 +1017,26 @@ export function registerIpc(windowGetter: () => BrowserWindow | null, opts: { jo
     await writeFile(target, JSON.stringify(data, null, 2) + "\n", "utf8")
     return { outFile, passageCount: Object.keys(data.passages).length }
   })
+  handle("story:autoExport", async (rel: string): Promise<StoryAutoExportResult> => {
+    const p = need()
+    const dto = await storyDto(rel)
+    const errors = dto.diagnostics.filter((d) => d.severity === "error")
+    if (errors.length > 0) {
+      const preview = errors
+        .slice(0, 3)
+        .map((e) => e.message)
+        .join("; ")
+      return { ok: false, errorCount: errors.length, message: preview || `${errors.length} lint error(s)` }
+    }
+    const [{ story, schema }, ws] = await Promise.all([readStory(rel), readWorkspace(p)])
+    const id = storyIdFrom(ws, rel)
+    const data = ws.workspace ? exportStory(story, schema, id, { workspace: ws.workspace }) : exportStory(story, schema, id)
+    const outFile = `${p.manifest.export}/${id}.json`.replace(/\\/g, "/")
+    const target = safePath(p, outFile)
+    await mkdir(dirname(target), { recursive: true })
+    await writeFile(target, JSON.stringify(data, null, 2) + "\n", "utf8")
+    return { ok: true, outFile, passageCount: Object.keys(data.passages).length }
+  })
   handle("project:checkData", async (): Promise<CheckDataResult> => {
     const p = need()
     if (!p.manifest.checkData) throw new Error("river.json has no checkData command.")
@@ -1026,13 +1136,108 @@ export function registerIpc(windowGetter: () => BrowserWindow | null, opts: { jo
   handle("agent:refreshStatus", () => agentStatus(true))
   handle("settings:setAgentPrefs", (p: AgentPrefsUpdate) => {
     settings.setAgentPrefs(p)
-    // A new claude path needs a new status check.
-    return agentStatus(p.claudePath !== undefined)
+    // A new CLI path needs a new status check.
+    return agentStatus(p.claudePath !== undefined || p.geminiPath !== undefined)
+  })
+  handle("agent:setThinkingLevel", (level: ThinkingLevel) => {
+    settings.setAgentPrefs({ thinkingLevel: level })
+    return agentStatus()
+  })
+  handle("agent:setGeminiPath", (path: string) => {
+    settings.setAgentPrefs({ geminiPath: path })
+    return agentStatus(true)
   })
   handle("claude:signIn", async () => {
     const agent = await loadAgent()
     if (!agent.claudeSignIn) throw new Error(agent.reason ?? "The agent is unavailable.")
     await agent.claudeSignIn(settings.getAgentPrefs().claudePath)
+  })
+  handle("agent:geminiSignIn", async () => {
+    const agent = await loadAgent()
+    if (!agent.geminiSignIn) throw new Error(agent.reason ?? "Gemini CLI sign-in is unavailable.")
+    await agent.geminiSignIn(settings.getAgentPrefs().geminiPath)
+  })
+  handle("agent:saveGeminiKey", async (key: string) => {
+    await settings.setGeminiApiKey(key)
+    return agentStatus()
+  })
+  handle("agent:clearGeminiKey", () => {
+    settings.clearGeminiApiKey()
+    return agentStatus()
+  })
+  handle("chats:list", async (): Promise<ChatThreadMeta[]> => listChats(need()))
+  handle("chats:load", async (id: string): Promise<ChatThread | null> => (await loadChat(need(), id)) ?? null)
+  handle("chats:save", async (thread: ChatThread): Promise<ChatThread> => saveChat(need(), thread))
+  handle("chats:delete", async (id: string): Promise<boolean> => deleteChat(need(), id))
+  handle("worktree:diff", async (branch: string): Promise<WorktreeFileChange[]> => diffJobWorktree(need().root, branch))
+  handle("worktree:apply", async (branch: string, files?: string[]): Promise<ApplyWorktreeChangesResult> => {
+    const p = need()
+    try {
+      return await applyWorktreeChanges(p.root, branch, files ? { files } : undefined)
+    } finally {
+      storyCache.invalidate()
+    }
+  })
+  handle("audio:providers", async (): Promise<AudioProviderInfo[]> => (await audioApi()).listAudioProviders())
+  handle("audio:list", async (): Promise<ProjectAudioFileDTO[]> => {
+    const p = need()
+    const audioRoot = safePath(p, "audio")
+    const out: ProjectAudioFileDTO[] = []
+    const walk = async (dir: string): Promise<void> => {
+      let entries
+      try {
+        entries = await readdir(dir, { withFileTypes: true })
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "ENOENT") return
+        throw err
+      }
+      for (const entry of entries) {
+        if (entry.name.startsWith(".")) continue
+        const abs = join(dir, entry.name)
+        if (entry.isDirectory()) {
+          await walk(abs)
+        } else if (entry.isFile()) {
+          const ext = extname(entry.name).toLowerCase()
+          if (ext !== ".wav" && ext !== ".mp3" && ext !== ".ogg") continue
+          const st = await stat(abs).catch(() => undefined)
+          if (!st) continue
+          const relPath = relative(p.root, abs).split(sep).join("/")
+          out.push({
+            relPath,
+            url: `${riverFileUrl(p, abs)}?v=${Math.round(st.mtimeMs)}`,
+            sizeBytes: st.size,
+            mtimeMs: st.mtimeMs,
+            ext: ext.slice(1),
+          })
+        }
+      }
+    }
+    await walk(audioRoot)
+    return out.sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0))
+  })
+  handle("audio:generate", async (input: AudioGenerateInput): Promise<AudioGenerateResultDTO> => {
+    const p = need()
+    const audio = await audioApi()
+    const res = await audio.generateProjectAudio(
+      {
+        workspaceRoot: p.root,
+        prompt: input.prompt,
+        kind: input.kind,
+        outFile: input.outRelPath,
+        ...(input.provider ? { provider: input.provider } : {}),
+        ...(input.durationS !== undefined ? { durationSec: input.durationS } : {}),
+        ...(input.seed !== undefined ? { seed: input.seed } : {}),
+        ...(input.overwrite !== undefined ? { overwrite: input.overwrite } : {}),
+      },
+      { signal: work.signal() },
+    )
+    projectWatch?.add(join(p.root, "audio"))
+    return {
+      outFile: res.file,
+      url: `${riverFileUrl(p, res.absPath)}?v=${Date.now()}`,
+      durationS: res.durationSec,
+      provider: res.provider,
+    }
   })
   handle("shell:openExternal", async (url: string) => {
     await shell.openExternal(validateExternalUrl(url))
@@ -1071,6 +1276,7 @@ export function registerIpc(windowGetter: () => BrowserWindow | null, opts: { jo
     const { turnId, ...turn } = req
     if (!isValidModel(turn.model)) throw new Error(`Not a model id: ${JSON.stringify(String(turn.model).slice(0, 80))}`)
     const auth = await turnAuth(status)
+    const thinkingLevel = turn.thinkingLevel ?? auth.thinkingLevel
     // The project brief and the voice bible go into the system prompt; a file that cannot be read is left out.
     const [brief, voice] = await Promise.all([readBrief(p.root).catch(() => undefined), readVoice(p.root).catch(() => undefined)])
     // The model picker is per turn; remember the last one.
@@ -1086,7 +1292,14 @@ export function registerIpc(windowGetter: () => BrowserWindow | null, opts: { jo
     const run = Promise.resolve()
       .then(() =>
         agent.start!(
-          { ...turn, root: p.root, ...auth, ...(brief ? { brief } : {}), ...(voice ? { voice } : {}) },
+          {
+            ...turn,
+            root: p.root,
+            ...auth,
+            ...(thinkingLevel ? { thinkingLevel } : {}),
+            ...(brief ? { brief } : {}),
+            ...(voice ? { voice } : {}),
+          },
           {
             onEvent: emit,
             onPermission: (request) => permissions.wait(request.id, signal, () => send("agent:permission", { turnId, request })),

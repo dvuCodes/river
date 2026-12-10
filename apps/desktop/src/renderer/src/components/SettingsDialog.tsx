@@ -1,13 +1,30 @@
 import { type KeyboardEvent, useEffect, useRef, useState } from "react"
-import type { AgentBackend } from "@river/agent"
+import type { AgentBackend, ThinkingLevel } from "@river/agent"
 import type { AgentStatus, ImageGenStatus } from "../../../shared/api"
 import { modelLabel } from "../models"
 import { errorText } from "../util"
 import { BACKEND_LABEL, claudeCodeLine } from "../views/AgentView"
 import { ImageGenSettingsSection } from "./ImageGenSettingsSection"
 
-const SETUP_URL = "https://code.claude.com/docs/en/setup"
+const CLAUDE_SETUP_URL = "https://code.claude.com/docs/en/setup"
+const GEMINI_SETUP_URL = "https://github.com/google-gemini/gemini-cli"
 const CUSTOM = "__custom__"
+const BACKENDS: readonly AgentBackend[] = ["claude-code", "api-key", "gemini-cli", "gemini-api"]
+const THINKING_LEVELS: readonly { id: ThinkingLevel; label: string }[] = [
+  { id: "low", label: "Low (fastest)" },
+  { id: "medium", label: "Medium" },
+  { id: "high", label: "High (default)" },
+  { id: "xhigh", label: "Extra High (deepest reasoning)" },
+]
+
+const isGeminiBackend = (b: AgentBackend) => b === "gemini-api" || b === "gemini-cli"
+
+function geminiCliLine(s: AgentStatus["geminiCli"]): string {
+  if (!s) return "Checking Gemini CLI…"
+  if (!s.installed) return s.error ? `Gemini CLI not found (${s.error})` : "Gemini CLI not found"
+  if (!s.loggedIn) return "Installed · not signed in"
+  return "Ready · Google AI Pro / Ultra OAuth"
+}
 
 /** Enter in a text field saves it (by blurring) instead of submitting the dialog's API-key form. */
 const blurOnEnter = (e: KeyboardEvent<HTMLInputElement>) => {
@@ -26,14 +43,22 @@ export function SettingsDialog(props: {
 }) {
   const { status, onStatus, imageStatus, onImageStatus, onClose } = props
   const [key, setKey] = useState("")
+  const [geminiKey, setGeminiKey] = useState("")
   const [claudePath, setClaudePath] = useState(status?.claudePath ?? "")
+  const [geminiPath, setGeminiPath] = useState(status?.geminiPath ?? "")
   const [err, setErr] = useState<string | null>(null)
   const [note, setNote] = useState<string | null>(null)
   const [checking, setChecking] = useState(false)
-  const known = status?.knownModels ?? []
+
+  const backend = status?.backend ?? "api-key"
+  const cc = status?.claudeCode ?? null
+  const gc = status?.geminiCli ?? null
+  const claudeModels = status?.claudeModels ?? status?.knownModels ?? []
+  const geminiModels = status?.geminiModels ?? []
+  const backendModels = isGeminiBackend(backend) ? geminiModels : claudeModels
   const savedModel = status?.model ?? ""
-  const [customModel, setCustomModel] = useState(savedModel && !known.includes(savedModel) ? savedModel : "")
-  const [customOpen, setCustomOpen] = useState(Boolean(savedModel) && !known.includes(savedModel))
+  const [customModel, setCustomModel] = useState(savedModel && !backendModels.includes(savedModel) ? savedModel : "")
+  const [customOpen, setCustomOpen] = useState(Boolean(savedModel) && !backendModels.includes(savedModel))
   const [selfCheckModel, setSelfCheckModel] = useState(status?.selfCheckModel ?? "")
   const ref = useRef<HTMLDialogElement>(null)
 
@@ -41,8 +66,12 @@ export function SettingsDialog(props: {
     ref.current?.showModal()
   }, [])
 
-  const backend = status?.backend ?? "api-key"
-  const cc = status?.claudeCode ?? null
+  useEffect(() => {
+    if (!savedModel) return
+    const isKnown = backendModels.includes(savedModel)
+    setCustomOpen(!isKnown)
+    if (!isKnown) setCustomModel(savedModel)
+  }, [backend, savedModel, backendModels.length])
 
   const act = async (fn: () => Promise<AgentStatus | void>, ok?: string) => {
     try {
@@ -55,24 +84,54 @@ export function SettingsDialog(props: {
       setNote(null)
     }
   }
+  const syncImageStatus = () => {
+    void window.river
+      .imageGenStatus()
+      .then(onImageStatus)
+      .catch(() => {})
+  }
   const save = () =>
     act(async () => {
       const s = await window.river.setApiKey(key)
       setKey("")
       return s
-    }, "Key saved.")
-  const clear = () => act(() => window.river.clearApiKey())
-  const pickBackend = (b: AgentBackend) => act(() => window.river.setAgentPrefs({ backend: b }))
+    }, "Anthropic key saved.")
+  const clear = () => act(() => window.river.clearApiKey(), "Anthropic key removed.")
+  const saveGemini = () =>
+    act(async () => {
+      const s = await window.river.saveGeminiKey(geminiKey)
+      setGeminiKey("")
+      syncImageStatus()
+      return s
+    }, "Gemini API key saved (shared with Asset Studio).")
+  const clearGemini = () =>
+    act(async () => {
+      const s = await window.river.clearGeminiKey()
+      syncImageStatus()
+      return s
+    }, "Gemini API key removed.")
+  const pickBackend = (b: AgentBackend) => {
+    const switchingToGemini = isGeminiBackend(b) && claudeModels.includes(savedModel)
+    const switchingToClaude = !isGeminiBackend(b) && geminiModels.includes(savedModel)
+    const nextModel = switchingToGemini ? geminiModels[0] : switchingToClaude ? claudeModels[0] : undefined
+    return act(() => window.river.setAgentPrefs({ backend: b, ...(nextModel ? { model: nextModel } : {}) }))
+  }
   const refresh = async () => {
     setChecking(true)
     await act(() => window.river.refreshAgentStatus())
     setChecking(false)
   }
-  const savePath = async () => {
+  const saveClaudePath = async () => {
     setChecking(true)
     await act(() => window.river.setAgentPrefs({ claudePath }))
     setChecking(false)
   }
+  const saveGeminiPath = async () => {
+    setChecking(true)
+    await act(() => window.river.setGeminiPath(geminiPath))
+    setChecking(false)
+  }
+  const pickThinkingLevel = (level: ThinkingLevel) => act(() => window.river.setThinkingLevel(level))
   const pickModel = (v: string) => {
     if (v === CUSTOM) {
       setCustomOpen(true)
@@ -89,8 +148,10 @@ export function SettingsDialog(props: {
     const t = selfCheckModel.trim()
     if (t !== (status?.selfCheckModel ?? "")) void act(() => window.river.setAgentPrefs({ selfCheckModel: t }), t ? `Self-check turns use ${t}.` : "Self-check turns use the main model.")
   }
-  const signIn = () =>
+  const signInClaude = () =>
     act(() => window.river.openClaudeSignIn(), "A terminal window opened with Claude Code's own sign-in. Finish there, then come back here (or press Refresh).")
+  const signInGemini = () =>
+    act(() => window.river.openGeminiSignIn(), "A terminal window opened with Gemini CLI's Google sign-in. Finish there, then come back here (or press Refresh).")
 
   return (
     <dialog ref={ref} className="dialog" onClose={onClose} onCancel={onClose}>
@@ -98,7 +159,8 @@ export function SettingsDialog(props: {
         method="dialog"
         onSubmit={(e) => {
           e.preventDefault()
-          if (key.trim()) void save()
+          if (backend === "api-key" && key.trim()) void save()
+          else if (backend === "gemini-api" && geminiKey.trim()) void saveGemini()
         }}
       >
         <header className="dialog-head">
@@ -110,7 +172,7 @@ export function SettingsDialog(props: {
 
         <fieldset className="field backend-pick">
           <legend>Agent backend</legend>
-          {(["claude-code", "api-key"] as const).map((b) => (
+          {BACKENDS.map((b) => (
             <label key={b} className="radio-row">
               <input type="radio" name="backend" checked={backend === b} onChange={() => void pickBackend(b)} />
               <span>{BACKEND_LABEL[b]}</span>
@@ -118,7 +180,7 @@ export function SettingsDialog(props: {
           ))}
         </fieldset>
 
-        {backend === "claude-code" ? (
+        {backend === "claude-code" && (
           <>
             <div className="cc-status">
               <span className={cc?.installed && cc.loggedIn ? "ok-note" : "dialog-note"}>
@@ -127,7 +189,7 @@ export function SettingsDialog(props: {
               </span>
               <span className="tb-spacer" />
               {cc?.installed && !cc.loggedIn && (
-                <button type="button" className="btn btn-primary" onClick={() => void signIn()}>
+                <button type="button" className="btn btn-primary" onClick={() => void signInClaude()}>
                   Sign in
                 </button>
               )}
@@ -139,14 +201,14 @@ export function SettingsDialog(props: {
               <p className="dialog-note">
                 Install Claude Code (
                 <a
-                  href={SETUP_URL}
+                  href={CLAUDE_SETUP_URL}
                   className="link-btn"
                   onClick={(e) => {
                     e.preventDefault()
-                    void window.river.openExternal(SETUP_URL).catch((err) => setErr(errorText(err)))
+                    void window.river.openExternal(CLAUDE_SETUP_URL).catch((err) => setErr(errorText(err)))
                   }}
                 >
-                  {SETUP_URL}
+                  {CLAUDE_SETUP_URL}
                 </a>
                 ), sign in to it, then press Refresh. Or set its path below.
               </p>
@@ -159,8 +221,9 @@ export function SettingsDialog(props: {
                 value={claudePath}
                 onChange={(e) => setClaudePath(e.target.value)}
                 onBlur={() => {
-                  if (claudePath.trim() !== (status?.claudePath ?? "")) void savePath()
+                  if (claudePath.trim() !== (status?.claudePath ?? "")) void saveClaudePath()
                 }}
+                onKeyDown={blurOnEnter}
                 placeholder="claude on PATH"
               />
             </label>
@@ -169,11 +232,19 @@ export function SettingsDialog(props: {
               forwards your sign-in, and usage counts against your own Claude plan.
             </p>
           </>
-        ) : (
+        )}
+
+        {backend === "api-key" && (
           <>
             <label className="field">
               <span>Anthropic API key</span>
-              <input type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} placeholder={status?.hasKey ? "•••••••• stored — paste to replace" : "sk-ant-…"} />
+              <input
+                type="password"
+                autoComplete="off"
+                value={key}
+                onChange={(e) => setKey(e.target.value)}
+                placeholder={status?.hasKey ? "•••••••• stored — paste to replace" : "sk-ant-…"}
+              />
             </label>
             <p className="dialog-note">
               Stored in the app's data folder, encrypted with the system's secure storage. Only the main process reads it, to pass it to the agent; the
@@ -182,10 +253,99 @@ export function SettingsDialog(props: {
             {status && !status.encryptionAvailable && <p className="err-note">Secure storage is not available on this system, so a key cannot be saved.</p>}
           </>
         )}
+
+        {backend === "gemini-cli" && (
+          <>
+            <div className="cc-status">
+              <span className={gc?.installed && gc.loggedIn ? "ok-note" : "dialog-note"}>
+                {geminiCliLine(gc)}
+                {gc?.version ? ` · v${gc.version}` : ""}
+              </span>
+              <span className="tb-spacer" />
+              {gc?.installed && (
+                <button type="button" className="btn btn-primary" onClick={() => void signInGemini()}>
+                  Sign in
+                </button>
+              )}
+              <button type="button" className="btn" disabled={checking} onClick={() => void refresh()}>
+                {checking ? "Checking…" : "Refresh"}
+              </button>
+            </div>
+            {gc && !gc.installed && (
+              <p className="dialog-note">
+                Install Gemini CLI (
+                <a
+                  href={GEMINI_SETUP_URL}
+                  className="link-btn"
+                  onClick={(e) => {
+                    e.preventDefault()
+                    void window.river.openExternal(GEMINI_SETUP_URL).catch((err) => setErr(errorText(err)))
+                  }}
+                >
+                  {GEMINI_SETUP_URL}
+                </a>
+                ), sign in with Google, then press Refresh. Or set its path below.
+              </p>
+            )}
+            <label className="field">
+              <span>Gemini CLI path (optional)</span>
+              <input
+                type="text"
+                spellCheck={false}
+                value={geminiPath}
+                onChange={(e) => setGeminiPath(e.target.value)}
+                onBlur={() => {
+                  if (geminiPath.trim() !== (status?.geminiPath ?? "")) void saveGeminiPath()
+                }}
+                onKeyDown={blurOnEnter}
+                placeholder="gemini on PATH"
+              />
+            </label>
+            <p className="dialog-note">
+              River runs your own installed Gemini CLI using your Google AI Pro / Ultra sign-in. River never reads or stores OAuth tokens and strips
+              API key env vars so turns bill your subscription.
+            </p>
+          </>
+        )}
+
+        {backend === "gemini-api" && (
+          <>
+            <label className="field">
+              <span>Gemini API key (shared with Asset Studio)</span>
+              <input
+                type="password"
+                autoComplete="off"
+                value={geminiKey}
+                onChange={(e) => setGeminiKey(e.target.value)}
+                placeholder={status?.hasGeminiKey ? "•••••••• ready (shared with Asset Studio) — paste to replace" : "AIza…"}
+              />
+            </label>
+            <label className="field">
+              <span>Thinking level</span>
+              <select
+                data-setting="thinking-level"
+                value={status?.thinkingLevel ?? "high"}
+                onChange={(e) => void pickThinkingLevel(e.target.value as ThinkingLevel)}
+              >
+                {THINKING_LEVELS.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <p className="dialog-note">
+              Uses the native Gemini Interactions API with River MCP tools. Reuses the encrypted Gemini API key stored for Asset Studio (or
+              GEMINI_API_KEY / GOOGLE_API_KEY from the environment).
+            </p>
+            {status && !status.encryptionAvailable && <p className="err-note">Secure storage is not available on this system, so a key cannot be saved.</p>}
+          </>
+        )}
+
         <label className="field">
           <span>Model</span>
           <select data-setting="model" value={customOpen ? CUSTOM : savedModel} onChange={(e) => pickModel(e.target.value)}>
-            {known.map((m) => (
+            {backendModels.map((m) => (
               <option key={m} value={m}>
                 {modelLabel(m)} ({m})
               </option>
@@ -204,7 +364,7 @@ export function SettingsDialog(props: {
               onChange={(e) => setCustomModel(e.target.value)}
               onBlur={saveCustomModel}
               onKeyDown={blurOnEnter}
-              placeholder="e.g. claude-sonnet-5-5"
+              placeholder={isGeminiBackend(backend) ? "e.g. gemini-4-neon" : "e.g. claude-sonnet-5-5"}
             />
           </label>
         )}
@@ -219,10 +379,10 @@ export function SettingsDialog(props: {
             onChange={(e) => setSelfCheckModel(e.target.value)}
             onBlur={saveSelfCheckModel}
             onKeyDown={blurOnEnter}
-            placeholder="Same as main model, e.g. claude-haiku-4-5"
+            placeholder={isGeminiBackend(backend) ? "Same as main model, e.g. gemini-3.8-flash" : "Same as main model, e.g. claude-haiku-4-5"}
           />
           <datalist id="river-known-models">
-            {known.map((m) => (
+            {backendModels.map((m) => (
               <option key={m} value={m} />
             ))}
           </datalist>
@@ -245,12 +405,22 @@ export function SettingsDialog(props: {
               Remove key
             </button>
           )}
+          {backend === "gemini-api" && status?.hasGeminiKey && (
+            <button type="button" className="btn btn-danger" onClick={() => void clearGemini()}>
+              Remove key
+            </button>
+          )}
           <span className="tb-spacer" />
           <button type="button" className="btn" onClick={onClose}>
             Close
           </button>
           {backend === "api-key" && (
             <button type="submit" className="btn btn-primary" disabled={!key.trim()}>
+              Save key
+            </button>
+          )}
+          {backend === "gemini-api" && (
+            <button type="submit" className="btn btn-primary" disabled={!geminiKey.trim()}>
               Save key
             </button>
           )}
