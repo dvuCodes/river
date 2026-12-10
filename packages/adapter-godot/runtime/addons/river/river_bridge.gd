@@ -5,6 +5,7 @@ extends Node
 
 const ENV_PORT_KEY: String = "RIVER_BRIDGE_PORT"
 const BIND_HOST: String = "127.0.0.1"
+const MAX_BUFFER_BYTES: int = 1048576
 
 var _server: TCPServer = null
 var _peers: Array[StreamPeerTCP] = []
@@ -63,6 +64,12 @@ func _process(_delta: float) -> void:
 		if status == StreamPeerTCP.STATUS_CONNECTED:
 			var avail: int = peer.get_available_bytes()
 			if avail > 0:
+				if _buffers[idx].length() + avail > MAX_BUFFER_BYTES:
+					peer.disconnect_from_host()
+					_peers.remove_at(idx)
+					_buffers.remove_at(idx)
+					idx -= 1
+					continue
 				var chunk: String = peer.get_utf8_string(avail)
 				_buffers[idx] = _buffers[idx] + chunk
 				_drain_buffer(idx)

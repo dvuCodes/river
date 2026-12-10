@@ -1,6 +1,7 @@
 import { execFile, type ExecFileException } from "node:child_process"
-import { readdir } from "node:fs/promises"
+import { access, mkdir, readdir, readFile, rm, rmdir, writeFile } from "node:fs/promises"
 import path from "node:path"
+import { inspectGodotProject } from "./inspect"
 
 export interface GodotDiagnostic {
   file: string
@@ -19,6 +20,15 @@ export interface CheckGodotProjectOptions {
   includeAddons?: boolean
   /** Timeout per script invocation in seconds. Defaults to `30`. */
   timeoutS?: number
+  /** Clean up `.godot/global_script_class_cache.cfg` after checking when this call created it. Defaults to `false`. */
+  cleanupCache?: boolean
+}
+
+export interface GodotClassCacheHandle {
+  /** True when `.godot/global_script_class_cache.cfg` did not exist before `ensureGodotClassCache` ran and was created by it. */
+  created: boolean
+  /** Undo any file write made by `ensureGodotClassCache` (idempotent). */
+  cleanup(): Promise<void>
 }
 
 export interface GodotCheckResult {
@@ -191,6 +201,79 @@ function runGodotCheck(
 }
 
 /**
+ * Ensure `.godot/global_script_class_cache.cfg` lists every `class_name` script in `projectRoot`
+ * so headless Godot `--check-only` and `probe.gd` can resolve project/addon `class_name` types
+ * even before the Godot editor has been opened.
+ */
+export async function ensureGodotClassCache(projectRoot: string): Promise<GodotClassCacheHandle> {
+  const noop: GodotClassCacheHandle = { created: false, cleanup: async () => {} }
+  const inspection = await inspectGodotProject(projectRoot)
+  const entries = inspection.scripts
+    .filter((s): s is typeof s & { className: string } => Boolean(s.className))
+    .sort((a, b) => a.className.localeCompare(b.className))
+  if (entries.length === 0) return noop
+
+  const dotGodotDir = path.join(projectRoot, ".godot")
+  const cachePath = path.join(dotGodotDir, "global_script_class_cache.cfg")
+  const dotGodotExisted = await access(dotGodotDir).then(
+    () => true,
+    () => false,
+  )
+  let previousContent: string | null = null
+  try {
+    previousContent = await readFile(cachePath, "utf8")
+  } catch {
+    previousContent = null
+  }
+  if (
+    previousContent !== null &&
+    entries.every(
+      (e) =>
+        previousContent!.includes(`&${JSON.stringify(e.className)}`) &&
+        previousContent!.includes(JSON.stringify(e.path)),
+    )
+  ) {
+    return noop
+  }
+
+  const body = entries
+    .map((e) =>
+      [
+        "{",
+        `"base": &${JSON.stringify(e.extends ?? "RefCounted")},`,
+        `"class": &${JSON.stringify(e.className)},`,
+        `"icon": "",`,
+        `"is_abstract": false,`,
+        `"is_tool": ${e.isTool ? "true" : "false"},`,
+        `"language": &"GDScript",`,
+        `"path": ${JSON.stringify(e.path)}`,
+        "}",
+      ].join("\n"),
+    )
+    .join(", ")
+  await mkdir(dotGodotDir, { recursive: true })
+  await writeFile(cachePath, `list=[${body}]\n`, "utf8")
+
+  const created = previousContent === null
+  let cleaned = false
+  return {
+    created,
+    async cleanup() {
+      if (cleaned) return
+      cleaned = true
+      if (created) {
+        await rm(cachePath, { force: true })
+        if (!dotGodotExisted) {
+          await rmdir(dotGodotDir).catch(() => {})
+        }
+      } else if (previousContent !== null) {
+        await writeFile(cachePath, previousContent, "utf8")
+      }
+    },
+  }
+}
+
+/**
  * Run headless Godot `--check-only --script` across project `.gd` files (or specified scripts)
  * and return structured diagnostics.
  */
@@ -203,36 +286,43 @@ export async function checkGodotProject(
     throw new Error("river: Godot executable is required (pass options.bin or set GODOT_BIN)")
   }
   const root = path.resolve(projectRoot)
-  const includeAddons = options.includeAddons ?? false
-  const timeoutMs = (options.timeoutS ?? 30) * 1000
+  const cache = await ensureGodotClassCache(root)
+  try {
+    const includeAddons = options.includeAddons ?? false
+    const timeoutMs = (options.timeoutS ?? 30) * 1000
 
-  const scripts = options.scripts
-    ? options.scripts.map((s) => normalizeResScriptPath(root, s))
-    : await discoverGdScripts(root, includeAddons)
+    const scripts = options.scripts
+      ? options.scripts.map((s) => normalizeResScriptPath(root, s))
+      : await discoverGdScripts(root, includeAddons)
 
-  const checked: string[] = []
-  const diagnostics: GodotDiagnostic[] = []
-  let allOk = true
+    const checked: string[] = []
+    const diagnostics: GodotDiagnostic[] = []
+    let allOk = true
 
-  for (const resPath of scripts) {
-    checked.push(resPath)
-    const args = ["--headless", "--path", root, "--check-only", "--script", resPath]
-    const result = await runGodotCheck(bin, args, timeoutMs)
-    const parsed = parseGodotDiagnostics(`${result.stderr}\n${result.stdout}`, resPath)
-    diagnostics.push(...parsed)
+    for (const resPath of scripts) {
+      checked.push(resPath)
+      const args = ["--headless", "--path", root, "--check-only", "--script", resPath]
+      const result = await runGodotCheck(bin, args, timeoutMs)
+      const parsed = parseGodotDiagnostics(`${result.stderr}\n${result.stdout}`, resPath)
+      diagnostics.push(...parsed)
 
-    if (!result.ok) {
-      allOk = false
-      if (!parsed.some((d) => d.severity === "error")) {
-        const msg = result.error?.killed
-          ? `Godot check timed out after ${timeoutMs / 1000}s`
-          : result.error?.message ?? "Godot check failed"
-        diagnostics.push({ file: resPath, line: 1, severity: "error", message: msg })
+      if (!result.ok) {
+        allOk = false
+        if (!parsed.some((d) => d.severity === "error")) {
+          const msg = result.error?.killed
+            ? `Godot check timed out after ${timeoutMs / 1000}s`
+            : result.error?.message ?? "Godot check failed"
+          diagnostics.push({ file: resPath, line: 1, severity: "error", message: msg })
+        }
+      } else if (parsed.some((d) => d.severity === "error")) {
+        allOk = false
       }
-    } else if (parsed.some((d) => d.severity === "error")) {
-      allOk = false
+    }
+
+    return { ok: allOk, checked, diagnostics }
+  } finally {
+    if (options.cleanupCache) {
+      await cache.cleanup()
     }
   }
-
-  return { ok: allOk, checked, diagnostics }
 }

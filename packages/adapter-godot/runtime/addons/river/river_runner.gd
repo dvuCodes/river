@@ -152,6 +152,17 @@ func eval_cond(cond: Dictionary, state_dict: Dictionary = {}, visits_dict: Dicti
 	return _eval_cond_internal(cond, st, vis)
 
 
+func _normalize_set_array(raw: Variant) -> Array[String]:
+	var items: Array[String] = []
+	if raw is Array:
+		for item_v: Variant in (raw as Array):
+			var s_item: String = str(item_v)
+			if not items.has(s_item):
+				items.append(s_item)
+		items.sort()
+	return items
+
+
 func apply_effects(state_dict: Dictionary, effects: Array) -> Dictionary:
 	var next: Dictionary = state_dict.duplicate(true)
 	for eff_v: Variant in effects:
@@ -161,7 +172,27 @@ func apply_effects(state_dict: Dictionary, effects: Array) -> Dictionary:
 		var var_name: String = str(eff.get("variable", ""))
 		var op: String = str(eff.get("op", ""))
 		var amount: Variant = eff.get("amount")
+		var decl: Dictionary = _var_decl(var_name)
+		var var_type: String = str(decl.get("type", ""))
 		var cur: Variant = next.get(var_name, null)
+		if var_type == "set" or (cur is Array and (op == "add" or op == "remove")):
+			var items: Array[String] = _normalize_set_array(cur)
+			match op:
+				"add":
+					var add_item: String = str(amount)
+					if not items.has(add_item):
+						items.append(add_item)
+						items.sort()
+					next[var_name] = items
+				"remove":
+					items.erase(str(amount))
+					next[var_name] = items
+				"set":
+					if amount is Array:
+						next[var_name] = _normalize_set_array(amount)
+					else:
+						next[var_name] = _normalize_set_array([str(amount)])
+			continue
 		var cur_num: float = float(cur) if (cur is int or cur is float) else 0.0
 		var amt_num: float = float(amount) if (amount is int or amount is float) else 0.0
 		var result_val: Variant = amount
@@ -175,7 +206,7 @@ func apply_effects(state_dict: Dictionary, effects: Array) -> Dictionary:
 			_:
 				continue
 		if result_val is int or result_val is float:
-			next[var_name] = _settle_number(float(result_val), _var_decl(var_name))
+			next[var_name] = _settle_number(float(result_val), decl)
 		else:
 			next[var_name] = result_val
 	return next
@@ -793,6 +824,17 @@ func _validate_set_var(name: String, value: Variant, decl: Dictionary) -> Array:
 				if not allowed.has(value):
 					return [false, "%s must be one of %s" % [name, str(allowed)]]
 			return [true, value as String]
+		"string":
+			if not (value is String):
+				return [false, "%s is a string" % name]
+			return [true, value as String]
+		"set":
+			if not (value is Array):
+				return [false, "%s is a set (Array of strings)" % name]
+			for item_v: Variant in (value as Array):
+				if not (item_v is String):
+					return [false, "%s set entries must be strings" % name]
+			return [true, _normalize_set_array(value)]
 		_:
 			return [true, value]
 
@@ -815,6 +857,10 @@ func _settle_var_value(var_name: String, value: Variant) -> Variant:
 			return bool(value)
 		"enum":
 			return str(value)
+		"string":
+			return str(value)
+		"set":
+			return _normalize_set_array(value)
 		_:
 			return value
 
@@ -956,7 +1002,16 @@ func _eval_cond_internal(cond: Dictionary, st: Dictionary, vis: Dictionary) -> b
 			var op: String = str(cond.get("op", "=="))
 			var expected: Variant = cond.get("value", null)
 			var actual: Variant = st.get(var_name, null)
+			if (actual is int or actual is float) and expected is String and st.has(expected):
+				var rhs_v: Variant = st.get(expected, null)
+				if rhs_v is int or rhs_v is float:
+					expected = rhs_v
 			return _compare_values(actual, op, expected)
+		"has":
+			var var_name: String = str(cond.get("variable", ""))
+			var item: String = str(cond.get("item", ""))
+			var actual: Variant = st.get(var_name, null)
+			return actual is Array and (actual as Array).has(item)
 		"visit":
 			var pid: String = str(cond.get("passageId", cond.get("passage_id", "")))
 			var op: String = str(cond.get("op", ">="))
@@ -978,6 +1033,15 @@ func _values_equal(a: Variant, b: Variant) -> bool:
 		return (a as bool) == (b as bool)
 	if a is String and b is String:
 		return (a as String) == (b as String)
+	if a is Array and b is Array:
+		var aa: Array = a as Array
+		var ba: Array = b as Array
+		if aa.size() != ba.size():
+			return false
+		for i: int in range(aa.size()):
+			if not _values_equal(aa[i], ba[i]):
+				return false
+		return true
 	return false
 
 
@@ -1016,6 +1080,11 @@ func _format_value(v: Variant) -> String:
 		return _format_num(v as float)
 	if v is bool:
 		return "true" if (v as bool) else "false"
+	if v is Array:
+		var parts: PackedStringArray = PackedStringArray()
+		for item_v: Variant in (v as Array):
+			parts.append(str(item_v))
+		return ", ".join(parts)
 	return str(v)
 
 
@@ -1024,6 +1093,8 @@ func _format_cond(cond: Dictionary) -> String:
 	match kind:
 		"cmp":
 			return "%s %s %s" % [str(cond.get("variable", "")), str(cond.get("op", "==")), _format_value(cond.get("value", ""))]
+		"has":
+			return "has(%s, %s)" % [str(cond.get("variable", "")), JSON.stringify(str(cond.get("item", "")))]
 		"visit":
 			var pid: String = str(cond.get("passageId", cond.get("passage_id", "")))
 			var op: String = str(cond.get("op", ">="))
@@ -1330,6 +1401,67 @@ func _try_read_visit_call(src: String, start: int) -> Dictionary:
 	return { "fn": fn_name, "id": pid, "next": j }
 
 
+func _is_ident_start_code(code: int) -> bool:
+	return (code >= 65 and code <= 90) or (code >= 97 and code <= 122) or code == 95
+
+
+func _try_read_has_call(src: String, start: int) -> Dictionary:
+	if start > 0 and _is_ident_char(src.unicode_at(start - 1)):
+		return {}
+	if src.substr(start, 3) != "has":
+		return {}
+	var n: int = src.length()
+	var j: int = start + 3
+	while j < n and _is_ws(src.substr(j, 1)):
+		j += 1
+	if j >= n or src.substr(j, 1) != "(":
+		return {}
+	j += 1
+	while j < n and _is_ws(src.substr(j, 1)):
+		j += 1
+	if j >= n or not _is_ident_start_code(src.unicode_at(j)):
+		return { "error": true }
+	var var_start: int = j
+	j += 1
+	while j < n and _is_ident_char(src.unicode_at(j)):
+		j += 1
+	var var_name: String = src.substr(var_start, j - var_start)
+	while j < n and _is_ws(src.substr(j, 1)):
+		j += 1
+	if j >= n or src.substr(j, 1) != ",":
+		return { "error": true }
+	j += 1
+	while j < n and _is_ws(src.substr(j, 1)):
+		j += 1
+	if j >= n:
+		return { "error": true }
+	var item: String = ""
+	if src.substr(j, 1) == "\"":
+		j += 1
+		while j < n and src.substr(j, 1) != "\"":
+			if src.substr(j, 1) == "\\" and j + 1 < n:
+				j += 1
+			item += src.substr(j, 1)
+			j += 1
+		if j >= n:
+			return { "error": true }
+		j += 1
+	else:
+		if not _is_ident_start_code(src.unicode_at(j)):
+			return { "error": true }
+		var item_start: int = j
+		j += 1
+		while j < n and (_is_ident_char(src.unicode_at(j)) or src.unicode_at(j) == 45):
+			j += 1
+		item = src.substr(item_start, j - item_start)
+	while j < n and _is_ws(src.substr(j, 1)):
+		j += 1
+	if j >= n or src.substr(j, 1) != ")":
+		return { "error": true }
+	j += 1
+	return { "variable": var_name, "item": item, "next": j }
+
+
 func _tokenize_cond(src: String) -> Array[Dictionary]:
 	var toks: Array[Dictionary] = []
 	var i: int = 0
@@ -1345,6 +1477,13 @@ func _tokenize_cond(src: String) -> Array[Dictionary]:
 				return []
 			toks.append({ "t": "visit", "fn": str(visit_call["fn"]), "id": str(visit_call["id"]) })
 			i = int(visit_call["next"])
+			continue
+		var has_call: Dictionary = _try_read_has_call(src, i)
+		if not has_call.is_empty():
+			if bool(has_call.get("error", false)):
+				return []
+			toks.append({ "t": "has", "variable": str(has_call["variable"]), "item": str(has_call["item"]) })
+			i = int(has_call["next"])
 			continue
 		if ch == "(":
 			toks.append({ "t": "lp" })
@@ -1483,6 +1622,9 @@ func _parse_unary(toks: Array[Dictionary], cursor: Array[int]) -> Dictionary:
 			return {}
 		cursor[0] += 1
 		return { "kind": "visit", "passageId": pid, "op": op_str, "value": val_tok.get("v") }
+	if tok_t == "has":
+		cursor[0] += 1
+		return { "kind": "has", "variable": str(tok.get("variable", "")), "item": str(tok.get("item", "")) }
 	if tok_t == "lp":
 		cursor[0] += 1
 		var grouped: Dictionary = _parse_or(toks, cursor)

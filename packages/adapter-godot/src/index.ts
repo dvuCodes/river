@@ -7,10 +7,22 @@ import { fileURLToPath } from "node:url"
 import type { EngineAdapter, Project, ShotDef } from "@river/core"
 
 export {
+  GodotBridgeClient,
+  GodotBridgeError,
+  type GodotBridgeActionResult,
+  type GodotBridgeClientOptions,
+  type GodotBridgePingResult,
+  type GodotBridgeSceneTreeParams,
+  type GodotBridgeSceneTreeResult,
+  type GodotBridgeSetPropResult,
+} from "./bridge"
+export {
   checkGodotProject,
+  ensureGodotClassCache,
   parseGodotDiagnostics,
   type CheckGodotProjectOptions,
   type GodotCheckResult,
+  type GodotClassCacheHandle,
   type GodotDiagnostic,
 } from "./check"
 export { conceptScriptProblem, lintConceptScript, renderConcept, type RenderConceptRequest } from "./concept"

@@ -1,8 +1,8 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { afterAll, describe, expect, it } from "vitest"
-import { checkGodotProject, parseGodotDiagnostics } from "../src/check"
+import { checkGodotProject, ensureGodotClassCache, parseGodotDiagnostics } from "../src/check"
 
 const bin = process.env.GODOT_BIN
 const scratch = mkdtempSync(path.join(tmpdir(), "river-godot-check-"))
@@ -48,6 +48,34 @@ describe("parseGodotDiagnostics", () => {
         message: "Unused variable 'temp'.",
       },
     ])
+  })
+})
+
+describe("ensureGodotClassCache", () => {
+  it("reports created: true and removes the generated cache file (and empty .godot dir) on cleanup()", async () => {
+    const dir = path.join(scratch, "cache-cleanup-unit")
+    mkdirSync(path.join(dir, "scripts"), { recursive: true })
+    writeFileSync(path.join(dir, "project.godot"), MINIMAL_PROJECT, "utf8")
+    writeFileSync(path.join(dir, "scripts", "hero.gd"), "class_name HeroActor\nextends Node2D\n", "utf8")
+
+    const cachePath = path.join(dir, ".godot", "global_script_class_cache.cfg")
+    expect(existsSync(cachePath)).toBe(false)
+
+    const handle = await ensureGodotClassCache(dir)
+    expect(handle.created).toBe(true)
+    expect(existsSync(cachePath)).toBe(true)
+    expect(readFileSync(cachePath, "utf8")).toContain('&"HeroActor"')
+
+    // Second call sees existing complete cache and reports created: false.
+    const second = await ensureGodotClassCache(dir)
+    expect(second.created).toBe(false)
+    await second.cleanup()
+    expect(existsSync(cachePath)).toBe(true)
+
+    // First handle's cleanup removes the cache file and empty .godot directory.
+    await handle.cleanup()
+    expect(existsSync(cachePath)).toBe(false)
+    expect(existsSync(path.join(dir, ".godot"))).toBe(false)
   })
 })
 
@@ -101,5 +129,25 @@ describe.skipIf(!bin)("checkGodotProject (GODOT_BIN)", { timeout: 60_000 }, () =
     expect(err?.file).toBe("res://scripts/bad.gd")
     expect(err?.line).toBe(4)
     expect(err?.message.length).toBeGreaterThan(0)
+  })
+
+  it("cleanupCache: true leaves no .godot/global_script_class_cache.cfg after checking class_name scripts", async () => {
+    const dir = path.join(scratch, "cleanup-cache-live")
+    mkdirSync(path.join(dir, "scripts"), { recursive: true })
+    writeFileSync(path.join(dir, "project.godot"), MINIMAL_PROJECT, "utf8")
+    writeFileSync(path.join(dir, "scripts", "counter.gd"), "class_name LiveCounter\nextends RefCounted\nvar n: int = 0\n", "utf8")
+    writeFileSync(
+      path.join(dir, "scripts", "user.gd"),
+      "extends Node\n\nfunc _ready() -> void:\n\tvar c: LiveCounter = LiveCounter.new()\n\tc.n += 1\n",
+      "utf8",
+    )
+
+    const cachePath = path.join(dir, ".godot", "global_script_class_cache.cfg")
+    expect(existsSync(cachePath)).toBe(false)
+
+    const res = await checkGodotProject(dir, { bin: bin!, cleanupCache: true })
+    expect(res.diagnostics).toEqual([])
+    expect(res.ok).toBe(true)
+    expect(existsSync(cachePath)).toBe(false)
   })
 })

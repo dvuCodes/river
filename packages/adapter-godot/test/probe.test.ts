@@ -1,10 +1,29 @@
+import { spawn } from "node:child_process"
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { createServer, type AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { afterAll, describe, expect, it } from "vitest"
+import { GodotBridgeClient, GodotBridgeError } from "../src/bridge"
 import { checkGodotProject } from "../src/check"
 import { installGodotRuntime } from "../src/index"
 import { GODOT_PROBE_SCRIPT, probeGodotScene } from "../src/probe"
+
+function allocateEphemeralPort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const srv = createServer()
+    srv.once("error", reject)
+    srv.listen(0, "127.0.0.1", () => {
+      const addr = srv.address() as AddressInfo | null
+      const port = addr?.port
+      srv.close((closeErr) => {
+        if (closeErr) reject(closeErr)
+        else if (!port) reject(new Error("failed to allocate ephemeral port"))
+        else resolve(port)
+      })
+    })
+  })
+}
 
 const bin = process.env.GODOT_BIN
 const scratch = mkdtempSync(path.join(tmpdir(), "river-godot-probe-test-"))
@@ -219,5 +238,99 @@ script = ExtResource("2_bridge")
     const releaseRet = res.steps[6]?.returnValue as { result?: { ok?: boolean } }
     expect(pressRet?.result?.ok).toBe(true)
     expect(releaseRet?.result?.ok).toBe(true)
+  })
+
+  it("connects GodotBridgeClient over live 127.0.0.1 TCP to headless Godot with RIVER_BRIDGE_PORT", async () => {
+    const dir = path.join(scratch, "bridge-live-tcp")
+    mkdirSync(dir, { recursive: true })
+    await installGodotRuntime(dir)
+    writeFileSync(path.join(dir, "project.godot"), STRICT_PROJECT_GODOT, "utf8")
+    writeFileSync(path.join(dir, "stage.gd"), STAGE_SCRIPT, "utf8")
+
+    const bridgeScene = `[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://stage.gd" id="1_stage"]
+[ext_resource type="Script" path="res://addons/river/river_bridge.gd" id="2_bridge"]
+
+[node name="Stage" type="Node2D"]
+script = ExtResource("1_stage")
+
+[node name="Hero" type="Node2D" parent="."]
+position = Vector2(5, 15)
+
+[node name="HUD" type="Label" parent="."]
+text = "Hello"
+
+[node name="RiverBridge" type="Node" parent="."]
+script = ExtResource("2_bridge")
+`
+    writeFileSync(path.join(dir, "bridge_stage.tscn"), bridgeScene, "utf8")
+
+    const port = await allocateEphemeralPort()
+    const child = spawn(bin!, ["--headless", "--path", dir, "res://bridge_stage.tscn"], {
+      env: { ...process.env, RIVER_BRIDGE_PORT: String(port) },
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    })
+
+    let output = ""
+    const collect = (chunk: Buffer) => {
+      output += chunk.toString("utf8")
+    }
+    child.stdout.on("data", collect)
+    child.stderr.on("data", collect)
+
+    const abort = new AbortController()
+    const exitPromise = new Promise<number | null>((resolve) => {
+      child.once("close", (code) => {
+        abort.abort()
+        resolve(code)
+      })
+    })
+
+    let client: GodotBridgeClient | null = null
+    try {
+      client = await GodotBridgeClient.connectWhenReady({
+        host: "127.0.0.1",
+        port,
+        timeoutMs: 20_000,
+        retryIntervalMs: 100,
+        signal: abort.signal,
+      })
+
+      const ping = await client.ping()
+      expect(ping.ok).toBe(true)
+      expect(ping.engine).toBe("godot")
+      expect(ping.version).toMatch(/^4\./)
+      expect(ping.scene).toBe("res://bridge_stage.tscn")
+
+      const tree = await client.sceneTree({ watch: { ".": ["score"] } })
+      const rootNode = tree.nodes.find((n) => n.path === ".")
+      const heroNode = tree.nodes.find((n) => n.path === "Hero")
+      const hudNode = tree.nodes.find((n) => n.path === "HUD")
+      expect(rootNode?.class).toBe("Node2D")
+      expect(rootNode?.props?.score).toBe(10)
+      expect(heroNode?.position).toEqual([5, 15])
+      expect(hudNode?.text).toBe("Hello")
+
+      expect(await client.getProp<string>("HUD", "text")).toBe("Hello")
+      const setHud = await client.setProp<string>("HUD", "text", "Updated over TCP")
+      expect(setHud).toEqual({ ok: true, value: "Updated over TCP" })
+      expect(await client.getProp<string>("HUD", "text")).toBe("Updated over TCP")
+
+      const setHero = await client.setProp<[number, number]>("Hero", "position", [99, 123])
+      expect(setHero).toEqual({ ok: true, value: [99, 123] })
+      expect(await client.getProp<[number, number]>("Hero", "position")).toEqual([99, 123])
+
+      await expect(client.getProp("DoesNotExist", "text")).rejects.toBeInstanceOf(GodotBridgeError)
+    } catch (err) {
+      throw new Error(`${err instanceof Error ? err.message : String(err)}\nGodot output:\n${output}`)
+    } finally {
+      await client?.close()
+      if (child.exitCode === null && !child.killed) {
+        child.kill()
+      }
+      await Promise.race([exitPromise, new Promise((resolve) => setTimeout(resolve, 5_000))])
+    }
   })
 })
