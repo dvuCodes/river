@@ -99,6 +99,15 @@ export interface Mark {
   claimedBy?: string
   /** When claimedBy took the mark, refreshed by the claimant's replies. A claim older than CLAIM_STALE_MS can be taken over. */
   claimedAt?: string
+  /** Origin metadata when this mark was promoted from a Frames review thread. */
+  sourceThread?: {
+    threadId: string
+    shotId: string
+    rev: string
+    frame?: number
+    box?: [number, number, number, number]
+    planId?: string
+  }
   createdAt: string
 }
 
