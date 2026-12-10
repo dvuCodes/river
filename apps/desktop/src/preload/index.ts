@@ -73,6 +73,7 @@ const api: RiverApi = {
   writeJobRevise: (jobId) => invoke("writeJob:revise", jobId),
   writeJobAccept: (jobId, variant, saveExemplar) => invoke("writeJob:accept", jobId, variant, saveExemplar),
   writeJobDismiss: (jobId, reason) => invoke("writeJob:dismiss", jobId, reason),
+  writeJobTakes: (jobId) => invoke("writeJob:takes", jobId),
   assetJobStart: (board, markId, opts) => invoke("assetJob:start", board, markId, opts),
   assetJobRevise: (jobId, opts) => invoke("assetJob:revise", jobId, opts),
   assetJobAccept: (jobId, opts) => invoke("assetJob:accept", jobId, opts),

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises"
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path"
 import { type BrowserWindow, dialog, ipcMain } from "electron"
-import type { AgentEvent, AgentTurnRequest, AssetStudioSession, ClaudeCodeStatus, JobAgentSettings, JobDeps, PermissionDecision, RunTurn, WritingJobDeps } from "@river/agent"
+import type { AgentEvent, AgentTurnRequest, AssetStudioSession, ClaudeCodeStatus, JobAgentSettings, JobDeps, PermissionDecision, RunTurn, WritingJobDeps, WritingTakeView } from "@river/agent"
 import { KNOWN_MODELS, isValidModel } from "@river/agent"
 import { createGodotAdapter, kitFileText, linesToRead } from "@river/adapter-godot"
 import {
@@ -811,6 +811,9 @@ export function registerIpc(windowGetter: () => BrowserWindow | null, opts: { jo
   })
   handle("writeJob:dismiss", async (jobId: string, reason?: string) => {
     await (await writingApi()).dismissWritingJob(need().root, jobId, typeof reason === "string" && reason ? reason : undefined)
+  })
+  handle("writeJob:takes", async (jobId: string): Promise<WritingTakeView[]> => {
+    return (await writingApi()).readWritingTakes(need().root, jobId)
   })
   const runAssetJob = async (
     optsArg: AssetJobOptions | undefined,

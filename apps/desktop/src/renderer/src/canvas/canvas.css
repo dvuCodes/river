@@ -1465,6 +1465,60 @@
 .take-lint.has-errors {
   color: var(--danger);
 }
+.take-diff-toggle {
+  font-size: 11px;
+  color: var(--accent);
+}
+.take-diff-panel {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--note-agent-line);
+  font-family: var(--font);
+  font-size: 11px;
+  color: var(--ink);
+  cursor: auto;
+  user-select: text;
+}
+.take-diff-head {
+  font-size: 10.5px;
+  color: var(--cap);
+  margin-bottom: 4px;
+}
+.take-diff {
+  margin: 0;
+  max-height: 220px;
+  font-size: 10.5px;
+}
+.take-diff-note {
+  margin: 4px 0 0;
+  color: var(--cap);
+  font-size: 11px;
+}
+.take-diag-block {
+  margin-top: 6px;
+}
+.take-diag-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.take-diag-item {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  line-height: 1.35;
+}
+.take-diag-code {
+  color: var(--cap);
+  font-size: 10px;
+  flex: none;
+}
+.take-diag-msg {
+  color: var(--ink);
+}
 .cnode-note.is-pending:has(.take-actions) {
   opacity: 0.85;
 }

@@ -1,9 +1,11 @@
 import { Handle, type Node, type NodeProps, NodeResizeControl, Position, ResizeControlVariant } from "@xyflow/react"
 import { type ReactNode, createContext, memo, useContext, useEffect, useRef, useState } from "react"
+import type { WritingTakeView } from "@river/agent"
 import type { Mark } from "@river/core"
 import type { BoardCard, CardDTO, ConceptJob, ImageSize } from "../../../shared/api"
+import { parseUnifiedDiff } from "../components/textDiff"
 import { modelLabel } from "../models"
-import { cx, liveClaim } from "../util"
+import { cx, errorText, liveClaim } from "../util"
 import { type Pt, arrowPath, bounds, markBox, pointsOf, smoothPath, strokesOf } from "./geometry"
 
 export const ME = "you"
@@ -439,27 +441,105 @@ type NoteView = Extract<CardDTO["view"], { kind: "note" }>
 
 /**
  * A pending note of a job. The unlabelled one is the answer's summary and carries the job's bar; a labelled one is a
- * writing job's take (A, B, C…), with its own Keep button. A take note shows the bar only when there is no summary.
+ * writing job's take (A, B, C…), with an expandable unified diff + lint viewer and its own Keep button.
+ * A take note shows the bar only when there is no summary.
  */
 function JobNote({ card, view }: { card: BoardCard; view: NoteView }) {
   const notes = useContext(AnswerNotes)
   const { busy, act } = useJobAction(card.id)
+  const [diffOpen, setDiffOpen] = useState(false)
+  const [takeState, setTakeState] = useState<{ kind: "idle" } | { kind: "loading" } | { kind: "ready"; take: WritingTakeView } | { kind: "error"; message: string }>({ kind: "idle" })
   const job = view.job
+  const isTake = Boolean(card.label) && job?.kind === "writing"
+  const variant = isTake ? (card.variant ?? card.label!).toLowerCase() : ""
+
+  useEffect(() => {
+    if (!diffOpen || !job || !isTake) return
+    let live = true
+    setTakeState({ kind: "loading" })
+    void window.river.writeJobTakes(job.id).then(
+      (views) => {
+        if (!live) return
+        const found = views.find((v) => v.variant.toLowerCase() === variant)
+        if (!found) setTakeState({ kind: "error", message: `Take ${card.label ?? variant.toUpperCase()} was not found on the job branch.` })
+        else setTakeState({ kind: "ready", take: found })
+      },
+      (err) => {
+        if (live) setTakeState({ kind: "error", message: errorText(err) })
+      },
+    )
+    return () => {
+      live = false
+    }
+  }, [diffOpen, job?.id, isTake, variant, card.label])
+
   if (!job) return null
-  const isTake = Boolean(card.label) && job.kind === "writing"
   if (!isTake) return <JobBar job={job} cardId={card.id} />
-  const variant = (card.variant ?? card.label!).toLowerCase()
   const take = job.takes?.find((t) => t.variant === variant)
   const lint = take && (take.lintErrors ?? 0) + (take.lintWarnings ?? 0) > 0 ? `${take.lintErrors ?? 0} lint errors, ${take.lintWarnings ?? 0} warnings` : null
   return (
     <>
       {job.status === "answered" && (
-        <div className="take-actions">
-          {lint && <span className={cx("take-lint", (take?.lintErrors ?? 0) > 0 && "has-errors")}>{lint}</span>}
-          <button className="keep-chip keep-take nodrag" data-action="keep-take" data-variant={variant} disabled={busy} title="Write this take into the story file" onClick={() => act(() => window.river.writeJobAccept(job.id, variant))}>
-            Keep {card.label}
-          </button>
-        </div>
+        <>
+          <div className="take-actions">
+            {lint && <span className={cx("take-lint", (take?.lintErrors ?? 0) > 0 && "has-errors")}>{lint}</span>}
+            <button
+              type="button"
+              className="btn-link take-diff-toggle nodrag"
+              data-action="toggle-take-diff"
+              aria-expanded={diffOpen}
+              onClick={() => setDiffOpen((v) => !v)}
+            >
+              {diffOpen ? "Hide diff" : "View diff"}
+            </button>
+            <button className="keep-chip keep-take nodrag" data-action="keep-take" data-variant={variant} disabled={busy} title="Write this take into the story file" onClick={() => act(() => window.river.writeJobAccept(job.id, variant))}>
+              Keep {card.label}
+            </button>
+          </div>
+          {diffOpen && (
+            <div
+              className="take-diff-panel nodrag nowheel"
+              onPointerDown={(e) => e.stopPropagation()}
+              onWheel={(e) => e.stopPropagation()}
+            >
+              {takeState.kind === "loading" && <p className="take-diff-note">Loading diff…</p>}
+              {takeState.kind === "error" && <p className="cnode-missing">{takeState.message}</p>}
+              {takeState.kind === "ready" && (
+                <>
+                  <div className="take-diff-head mono">{takeState.take.storyFile}</div>
+                  {takeState.take.error ? (
+                    <p className="cnode-missing">{takeState.take.error}</p>
+                  ) : takeState.take.diff ? (
+                    <pre className="diff take-diff mono">
+                      {parseUnifiedDiff(takeState.take.diff).map((line, i) => (
+                        <span key={i} className={cx(line.kind === "add" && "d-add", line.kind === "del" && "d-del", line.kind === "hunk" && "d-hunk")}>
+                          {line.text + "\n"}
+                        </span>
+                      ))}
+                    </pre>
+                  ) : (
+                    <p className="take-diff-note">No textual changes to the story file.</p>
+                  )}
+                  <div className="take-diag-block">
+                    {takeState.take.diagnostics.length === 0 ? (
+                      <p className="take-diff-note">Lint: no new problems.</p>
+                    ) : (
+                      <ul className="take-diag-list">
+                        {takeState.take.diagnostics.map((d, i) => (
+                          <li key={i} className={cx("take-diag-item", `sev-${d.severity}`)}>
+                            <span className={cx("sev-dot", `sev-${d.severity}`)} />
+                            <span className="mono take-diag-code">{d.code}</span>
+                            <span className="take-diag-msg">{d.message}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+        </>
       )}
       {!notes.has(job.id) && <JobBar job={job} cardId={card.id} />}
     </>

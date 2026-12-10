@@ -1,6 +1,7 @@
 import { type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, useEffect, useRef, useState } from "react"
 import type { ChangePlan, ReviewStatus, ReviewThread } from "@river/core"
 import type { CaptureDTO, FramesDTO, ShotDTO } from "../../../shared/api"
+import { diffTextLines } from "../components/textDiff"
 import { cx, errorText, shortTime, useSmokeReady } from "../util"
 import { clampFrame, computeImageDiff, DEFAULT_FPS, FLIPBOOK_FPS, formatDiffReadout, type ImageDiff, type RawImage, stepFrame } from "./frameDiff"
 
@@ -528,11 +529,25 @@ function PlanCard(props: { plan: ChangePlan; onAgent(i: AgentIntent): void; onCh
       </header>
       <p className="plan-why">{p.rationale}</p>
       <ul className="plan-steps">
-        {p.steps.map((s, i) => (
-          <li key={i}>
-            <span className="mono">{s.file}</span> — {s.change}
-          </li>
-        ))}
+        {p.steps.map((s, i) => {
+          const diffLines = s.oldText !== undefined || s.newText !== undefined ? diffTextLines(s.oldText, s.newText) : []
+          return (
+            <li key={i} className="plan-step">
+              <div className="plan-step-head">
+                <span className="mono">{s.file}</span> — {s.change}
+              </div>
+              {diffLines.length > 0 && (
+                <pre className="diff plan-step-diff mono" aria-label={`Proposed diff for ${s.file}`}>
+                  {diffLines.map((line, j) => (
+                    <span key={j} className={cx(line.kind === "add" && "d-add", line.kind === "del" && "d-del")}>
+                      {line.text + "\n"}
+                    </span>
+                  ))}
+                </pre>
+              )}
+            </li>
+          )
+        })}
       </ul>
       {p.recapture.length > 0 && <p className="plan-meta">Recapture: {p.recapture.join(", ")}</p>}
       <footer className="plan-actions">
