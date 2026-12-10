@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from "react"
-import type { AgentBackend, AgentEvent, AgentMode, AgentModel, PermissionRequest } from "@river/agent"
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import type { AgentBackend, AgentEvent, AgentModel, PermissionRequest } from "@river/agent"
 import { modelLabel, modelOptions } from "../models"
 import type { AgentStatus } from "../../../shared/api"
 import { cx, errorText, useSmokeReady } from "../util"
 import {
   type ChatItem,
   type ChatMode,
+  type ToolItem,
   decidePermission,
   endStreaming,
   pendingApprovalCount,
@@ -15,6 +16,7 @@ import {
   withToolCall,
   withToolResult,
 } from "./agentChat"
+import { type InlineNode, parseMarkdown } from "./markdown"
 
 export type { ChatItem }
 
@@ -180,6 +182,106 @@ function Diff({ text }: { text: string }) {
   )
 }
 
+function renderInline(nodes: readonly InlineNode[], keyPrefix: string): ReactNode[] {
+  return nodes.map((node, i) => {
+    const key = `${keyPrefix}-${i}`
+    switch (node.kind) {
+      case "text":
+        return node.text
+      case "code":
+        return (
+          <code key={key} className="md-inline-code mono">
+            {node.text}
+          </code>
+        )
+      case "strong":
+        return <strong key={key}>{renderInline(node.children, key)}</strong>
+      case "em":
+        return <em key={key}>{renderInline(node.children, key)}</em>
+    }
+  })
+}
+
+function Markdown({ text }: { text: string }) {
+  const blocks = useMemo(() => parseMarkdown(text), [text])
+  return (
+    <div className="md">
+      {blocks.map((block, i) => {
+        const key = `b-${i}`
+        switch (block.kind) {
+          case "heading": {
+            const inner = renderInline(block.children, key)
+            if (block.level === 1) return <h1 key={key}>{inner}</h1>
+            if (block.level === 2) return <h2 key={key}>{inner}</h2>
+            if (block.level === 3) return <h3 key={key}>{inner}</h3>
+            if (block.level === 4) return <h4 key={key}>{inner}</h4>
+            if (block.level === 5) return <h5 key={key}>{inner}</h5>
+            return <h6 key={key}>{inner}</h6>
+          }
+          case "code":
+            return (
+              <pre key={key} className="md-code mono" data-lang={block.lang || undefined}>
+                <code>{block.text}</code>
+              </pre>
+            )
+          case "list": {
+            const items = block.items.map((item, j) => <li key={`${key}-li-${j}`}>{renderInline(item, `${key}-li-${j}`)}</li>)
+            return block.ordered ? <ol key={key}>{items}</ol> : <ul key={key}>{items}</ul>
+          }
+          case "paragraph":
+            return <p key={key}>{renderInline(block.children, key)}</p>
+        }
+      })}
+    </div>
+  )
+}
+
+function ToolRow({ item }: { item: ToolItem }) {
+  const [open, setOpen] = useState(false)
+  const preview = item.summary || item.output || ""
+  const hasInputObj = Boolean(item.input && Object.keys(item.input).length > 0)
+  return (
+    <div className={cx("tool-card", item.ok === false && "is-fail", open && "is-open")}>
+      <button
+        type="button"
+        className={cx("tool-line mono", item.ok === false && "is-fail")}
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span className="tool-caret" aria-hidden>
+          {open ? "▾" : "▸"}
+        </span>
+        <span className="tool-name">{item.tool}</span>
+        {preview && <span className="tool-preview">{preview}</span>}
+        {item.ok !== undefined ? <span className="tool-ok">{item.ok ? "ok" : "failed"}</span> : <span className="tool-pending">running…</span>}
+      </button>
+      {open && (
+        <div className="tool-details">
+          {item.summary && (
+            <div className="tool-detail-sec">
+              <span className="tool-detail-k">Input</span>
+              <pre className="tool-detail-v mono">{item.summary}</pre>
+            </div>
+          )}
+          {hasInputObj && (
+            <div className="tool-detail-sec">
+              <span className="tool-detail-k">Arguments</span>
+              <pre className="tool-detail-v mono">{JSON.stringify(item.input, null, 2)}</pre>
+            </div>
+          )}
+          {item.output !== undefined && (
+            <div className="tool-detail-sec">
+              <span className="tool-detail-k">Output</span>
+              <pre className="tool-detail-v mono">{item.output || "(empty output)"}</pre>
+            </div>
+          )}
+          {item.ok === undefined && item.output === undefined && <div className="tool-detail-note">Waiting for tool result…</div>}
+        </div>
+      )}
+    </div>
+  )
+}
+
 /** Plain-text backend names (no logos). */
 export const BACKEND_LABEL: Record<AgentBackend, string> = {
   "claude-code": "Claude Code (your Claude sign-in)",
@@ -325,16 +427,11 @@ export function AgentView(props: {
                 case "assistant":
                   return (
                     <div key={i} className={cx("msg msg-agent", it.streaming && "is-streaming")} aria-busy={it.streaming || undefined}>
-                      {it.text}
+                      <Markdown text={it.text} />
                     </div>
                   )
                 case "tool":
-                  return (
-                    <div key={i} className={cx("tool-line mono", it.ok === false && "is-fail")}>
-                      <span className="tool-name">{it.tool}</span> {it.summary}
-                      {it.ok !== undefined && <span className="tool-ok">{it.ok ? "ok" : "failed"}</span>}
-                    </div>
-                  )
+                  return <ToolRow key={i} item={it} />
                 case "permission":
                   return (
                     <div key={i} className={cx("approval", it.decided && `is-${it.decided}`)}>

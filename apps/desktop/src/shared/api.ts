@@ -614,6 +614,8 @@ export interface RiverApi {
   refreshAgentStatus(): Promise<AgentStatus>
   /** Open a new terminal window running `claude auth login`. */
   openClaudeSignIn(): Promise<void>
+  /** Open an https:// URL in the user's default browser. */
+  openExternal(url: string): Promise<void>
   // events from main; each returns an unsubscribe function
   onAgentEvent(cb: (e: { turnId: string; event: AgentEvent }) => void): () => void
   onAgentPermission(cb: (e: { turnId: string; request: PermissionRequest }) => void): () => void

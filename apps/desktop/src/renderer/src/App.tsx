@@ -514,7 +514,17 @@ export function App() {
                 {n.icon}
                 <span>{n.label}</span>
                 {n.id === "story-map" && story && story.diagnostics.some((d) => d.severity === "error") && <span className="nav-dot" title="Lint errors" />}
-                {n.id === "agent" && agent.running && <span className="nav-pulse" title="Agent working" />}
+                {n.id === "agent" && agent.pendingApprovals > 0 && view !== "agent" ? (
+                  <span
+                    className="nav-badge"
+                    data-pending-approvals={agent.pendingApprovals}
+                    title={`${agent.pendingApprovals} pending approval${agent.pendingApprovals === 1 ? "" : "s"}`}
+                  >
+                    {agent.pendingApprovals}
+                  </span>
+                ) : (
+                  n.id === "agent" && agent.running && <span className="nav-pulse" title="Agent working" />
+                )}
               </button>
             ))}
           </div>

@@ -137,7 +137,18 @@ export function SettingsDialog(props: {
             </div>
             {cc && !cc.installed && (
               <p className="dialog-note">
-                Install Claude Code ({SETUP_URL}), sign in to it, then press Refresh. Or set its path below.
+                Install Claude Code (
+                <a
+                  href={SETUP_URL}
+                  className="link-btn"
+                  onClick={(e) => {
+                    e.preventDefault()
+                    void window.river.openExternal(SETUP_URL).catch((err) => setErr(errorText(err)))
+                  }}
+                >
+                  {SETUP_URL}
+                </a>
+                ), sign in to it, then press Refresh. Or set its path below.
               </p>
             )}
             <label className="field">

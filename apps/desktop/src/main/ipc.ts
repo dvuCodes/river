@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto"
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises"
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path"
-import { type BrowserWindow, dialog, ipcMain } from "electron"
+import { type BrowserWindow, dialog, ipcMain, shell } from "electron"
 import type { AgentEvent, AgentTurnRequest, AssetStudioSession, ClaudeCodeStatus, JobAgentSettings, JobDeps, PermissionDecision, RunTurn, WritingJobDeps, WritingTakeView } from "@river/agent"
 import { KNOWN_MODELS, isValidModel } from "@river/agent"
 import { createGodotAdapter, kitFileText, linesToRead } from "@river/adapter-godot"
@@ -102,6 +102,7 @@ import { asciiLine } from "../shared/approval"
 import { type AssetApi, type JobApi, type WritingApi, loadAgent } from "./agent"
 import { type Approvals, registerApproval } from "./approval"
 import { passageDTO, storyDTO } from "./dto"
+import { validateExternalUrl } from "./externalUrl"
 import { buildImageGenStatus } from "./imageGenPrefs"
 import * as settings from "./settings"
 import { boardHandlers, cardResolver, closeRowGap, jobLogFile, jobRevisable, lookingJobs, riverFileUrl } from "./board"
@@ -670,6 +671,9 @@ export function registerIpc(windowGetter: () => BrowserWindow | null, opts: { jo
     const agent = await loadAgent()
     if (!agent.claudeSignIn) throw new Error(agent.reason ?? "The agent is unavailable.")
     await agent.claudeSignIn(settings.getAgentPrefs().claudePath)
+  })
+  handle("shell:openExternal", async (url: string) => {
+    await shell.openExternal(validateExternalUrl(url))
   })
   handle("settings:canvasTheme", () => settings.getCanvasTheme())
   handle("settings:setCanvasTheme", (t: CanvasTheme) => settings.setCanvasTheme(t))

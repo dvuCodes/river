@@ -106,6 +106,7 @@ const api: RiverApi = {
   setCanvasTheme: (t) => invoke("settings:setCanvasTheme", t),
   refreshAgentStatus: () => invoke("agent:refreshStatus"),
   openClaudeSignIn: () => invoke("claude:signIn"),
+  openExternal: (url) => invoke("shell:openExternal", url),
   onAgentEvent: (cb) => listen("agent:event", cb),
   onAgentPermission: (cb) => listen("agent:permission", cb),
   onFsChange: (cb) => listen("fs:change", cb),
