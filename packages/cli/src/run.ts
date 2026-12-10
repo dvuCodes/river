@@ -2,9 +2,18 @@ import { randomBytes } from "node:crypto"
 import { existsSync } from "node:fs"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { createInterface } from "node:readline"
-import { basename, relative, resolve } from "node:path"
+import { basename, join, relative, resolve } from "node:path"
 import { parseArgs } from "node:util"
-import { createGodotAdapter, installGodotRuntime } from "@river/adapter-godot"
+import {
+  checkGodotProject,
+  createGodotAdapter,
+  ensureGodotClassCache,
+  expandEnv,
+  inspectGodotProject,
+  installGodotRuntime,
+  probeGodotScene,
+  type ProbeStep,
+} from "@river/adapter-godot"
 import {
   addVoiceCut,
   addVoiceExemplar,
@@ -24,6 +33,7 @@ import {
   formatStringsCsv,
   formatStringsJson,
   formatStringsPo,
+  initProject,
   interruptPaths,
   LANDED_HEADING,
   lint,
@@ -31,6 +41,7 @@ import {
   lintStoryInWorkspace,
   listCaptures,
   listStories,
+  listUnifiedReviews,
   loadProject,
   loadSchema,
   loadStory,
@@ -50,11 +61,12 @@ import {
   slug,
   summarizePaths,
   tagStoryLines,
+  validateDataTables,
   VOICE_FILE,
   writeTwee3,
 } from "@river/core"
-import type { Diagnostic, EngineAdapter, Project, StateSchema, Story, StoryWorkspace, StringEntry } from "@river/core"
-import { cmdAsset, cmdAssetJob, cmdAssetStudio, cmdBoard, cmdCard, cmdJob, cmdMark, cmdWriteJob } from "./jobs"
+import type { Diagnostic, EngineAdapter, InitTemplate, Project, StateSchema, Story, StoryWorkspace, StringEntry } from "@river/core"
+import { cmdAsset, cmdAssetJob, cmdAssetStudio, cmdAudio, cmdBoard, cmdCard, cmdJob, cmdMark, cmdProviders, cmdWriteJob } from "./jobs"
 
 export interface RunIo {
   /** Where normal output goes. Default: process.stdout. */
@@ -70,8 +82,14 @@ export interface RunIo {
 const HELP = `river <command> [dir] [options]
 
 [dir] is the game's root folder, the one that holds river.json. Give it as the argument after the command
-(after the subcommand for frames, captures, checkpoints, godot, voice, i18n, board, card, mark, job, write-job, asset-job, asset and asset-studio)
+(after the subcommand for frames, captures, checkpoints, godot, tables, review, voice, i18n, board, card, mark, job, write-job, asset-job, asset and asset-studio)
 or as --root <dir>; the default is the current folder. Relative paths are read from the folder you ran river in.
+
+Project:
+  init [dir] --name <name> [--template godot-2d|web-canvas|story-only] [--force] [--json]
+                                           scaffold a new River project (godot-2d also installs addons/river/)
+  tables check [dir] [--json]              validate optional typed game data tables under data/tables/*.json
+  review unified [dir] [--json]            list Frames review threads and Canvas board marks in one timeline
 
 Story:
   lint [dir] [--story rel] [--no-narrative]
@@ -110,6 +128,11 @@ Frames & Engine:
                                            card shows is kept
   checkpoints prune [dir] --keep N         delete all but the newest N git checkpoint refs
   godot install-runtime [dir]              install River's Godot 4 runtime addon into addons/river/
+  godot inspect [dir] [--json]             statically inspect Godot scenes, scripts, autoloads and InputMap
+  godot check [dir] [--include-addons] [--json]
+                                           run headless Godot --check-only across project .gd scripts
+  godot probe [dir] --scene <res://...> --steps <json> [--out <dir>] [--json]
+                                           boot a Godot scene, run scripted steps, and capture SceneTree snapshots
 
 Storyboard (--board defaults to main):
   board show [dir]                         the board as agents read it: cards, marks with threads, arrows
@@ -163,6 +186,10 @@ Storyboard (--board defaults to main):
                                            apply live layer/color/text edits to an SVG studio turn without an API call
   asset-studio save [dir] --session <id> --turn <id> [--out <rel>] [--target-dir <rel>] [--overwrite] [--json]
                                            export an Asset Studio turn into the game project's assets folder
+  providers [--json]                       list registered LLM, image, and audio providers
+  audio providers [--json]                 list registered audio providers
+  audio generate <prompt> --kind sfx|vo|music --out <rel> [--provider procedural-wav] [--duration 0.4] [--seed 1] [--voice <id>] [--overwrite] [--json]
+                                           generate an audio file (offline procedural WAV SFX or remote provider)
 
 --model takes any model id (default claude-sonnet-5-5; for example claude-opus-5-5 or claude-haiku-4-5).
 `
@@ -285,6 +312,14 @@ export async function run(argv: string[], io: RunIo = {}): Promise<number> {
         "edits-file": { type: "string" },
         svg: { type: "string" },
         "svg-file": { type: "string" },
+        kind: { type: "string" },
+        duration: { type: "string" },
+        voice: { type: "string" },
+        name: { type: "string" },
+        template: { type: "string" },
+        "include-addons": { type: "boolean" },
+        scene: { type: "string" },
+        steps: { type: "string" },
         help: { type: "boolean", short: "h" },
       },
     })
@@ -344,6 +379,19 @@ export async function run(argv: string[], io: RunIo = {}): Promise<number> {
 
   try {
     switch (cmd) {
+      case "init": {
+        const [dir] = upTo(rest, 1, "init [dir] --name <name> [--template godot-2d|web-canvas|story-only] [--force] [--json]")
+        return await cmdInit(
+          root(dir),
+          {
+            name: values.name,
+            template: values.template,
+            force: values.force ?? false,
+            json: values.json ?? false,
+          },
+          out,
+        )
+      }
       case "lint": return await cmdLint(root(upTo(rest, 1, "lint [dir]")[0]), values.story, values["no-narrative"] ?? false, out)
       case "paths": {
         const max = values.max === undefined ? undefined : Number(values.max)
@@ -437,7 +485,40 @@ export async function run(argv: string[], io: RunIo = {}): Promise<number> {
           const [dir] = upTo(args, 1, "godot install-runtime [dir]")
           return await cmdGodotInstallRuntime(root(dir), out)
         }
-        throw new UsageError(`godot has "install-runtime", not ${sub === undefined ? "nothing" : `"${sub}"`}`)
+        if (sub === "inspect") {
+          const [dir] = upTo(args, 1, "godot inspect [dir] [--json]")
+          return await cmdGodotInspect(root(dir), values.json ?? false, out)
+        }
+        if (sub === "check") {
+          const [dir] = upTo(args, 1, "godot check [dir] [--include-addons] [--json]")
+          return await cmdGodotCheck(root(dir), { includeAddons: values["include-addons"] ?? false, json: values.json ?? false }, out)
+        }
+        if (sub === "probe") {
+          const [dir] = upTo(args, 1, "godot probe [dir] --scene <res://...> --steps <json> [--out <dir>] [--json]")
+          const outDir = values.out !== undefined ? resolve(cwd, values.out) : undefined
+          return await cmdGodotProbe(
+            root(dir),
+            { scene: values.scene, steps: values.steps, outDir, json: values.json ?? false },
+            out,
+          )
+        }
+        throw new UsageError(`godot has "install-runtime", "inspect", "check" and "probe", not ${sub === undefined ? "nothing" : `"${sub}"`}`)
+      }
+      case "tables": {
+        const [sub, ...args] = rest
+        if (sub === "check") {
+          const [dir] = upTo(args, 1, "tables check [dir] [--json]")
+          return await cmdTablesCheck(root(dir), values.json ?? false, out)
+        }
+        throw new UsageError(`tables has "check", not ${sub === undefined ? "nothing" : `"${sub}"`}`)
+      }
+      case "review": {
+        const [sub, ...args] = rest
+        if (sub === "unified") {
+          const [dir] = upTo(args, 1, "review unified [dir] [--json]")
+          return await cmdReviewUnified(root(dir), values.json ?? false, out)
+        }
+        throw new UsageError(`review has "unified", not ${sub === undefined ? "nothing" : `"${sub}"`}`)
       }
       case "mark": {
         const [sub, dir] = upTo(rest, 2, "mark <add|reply|dismiss|accept> [dir]")
@@ -470,6 +551,24 @@ export async function run(argv: string[], io: RunIo = {}): Promise<number> {
       case "asset-studio": {
         const [sub, dir] = upTo(rest, 2, "asset-studio <list|show|generate|edit-svg|save> [dir]")
         return await cmdAssetStudio(sub, { ...values, root: root(dir), cwd }, out, err)
+      }
+      case "providers": {
+        upTo(rest, 0, "providers [--json]")
+        return await cmdProviders({ json: values.json }, out)
+      }
+      case "audio": {
+        const [sub, ...args] = rest
+        if (sub === "providers") {
+          upTo(args, 1, "audio providers [--json]")
+          return await cmdAudio(sub, { ...values, root: root(args[0]) }, out, err)
+        }
+        if (sub === "generate") {
+          const [first, second] = upTo(args, 2, 'audio generate <prompt> [dir] --kind sfx --out <path>')
+          const prompt = values.prompt ?? first
+          const dir = values.prompt !== undefined ? first : second
+          return await cmdAudio(sub, { ...values, prompt, root: root(dir) }, out, err)
+        }
+        return await cmdAudio(sub, { ...values, root: root(args[0]) }, out, err)
       }
       default:
         err.line(`river: unknown command "${cmd}"`)
@@ -568,6 +667,214 @@ async function cmdGodotInstallRuntime(dir: string, out: Out): Promise<number> {
   const files = await installGodotRuntime(project.root)
   out.line(`installed Godot runtime (${plural(files.length, "file")}) under addons/river/:`)
   for (const f of files) out.line(`  ${relative(project.root, f).replace(/\\/g, "/")}`)
+  return 0
+}
+
+const INIT_TEMPLATES: readonly InitTemplate[] = ["godot-2d", "web-canvas", "story-only"]
+
+async function cmdInit(
+  dir: string,
+  o: { name: string | undefined; template: string | undefined; force: boolean; json: boolean },
+  out: Out,
+): Promise<number> {
+  const name = o.name?.trim()
+  if (!name) throw new UsageError("init needs --name <name>")
+  const template = (o.template?.trim() || "godot-2d") as InitTemplate
+  if (!INIT_TEMPLATES.includes(template)) {
+    throw new UsageError(`--template must be one of ${INIT_TEMPLATES.join(", ")}, not ${JSON.stringify(o.template)}`)
+  }
+  const result = await initProject(dir, { name, template, force: o.force })
+  const files = [...result.files]
+  if (template === "godot-2d") {
+    const runtimeFiles = await installGodotRuntime(result.root)
+    for (const f of runtimeFiles) {
+      const rel = relative(result.root, f).replace(/\\/g, "/")
+      if (!files.includes(rel)) files.push(rel)
+    }
+    files.sort()
+  }
+  if (o.json) {
+    out.line(JSON.stringify({ root: result.root, name, template: result.template, files }, null, 2))
+    return 0
+  }
+  out.line(`initialized ${name} (${result.template}) in ${result.root} (${plural(files.length, "file")}):`)
+  for (const f of files) out.line(`  ${f}`)
+  return 0
+}
+
+async function resolveGodotDirAndBin(dir: string): Promise<{ godotDir: string; bin?: string }> {
+  const absDir = resolve(dir)
+  if (existsSync(join(absDir, "river.json"))) {
+    const project = await loadProject(absDir)
+    const rawProject = project.manifest.adapter?.godot?.project
+    const rel = rawProject ? expandEnv(rawProject, process.env, "adapter.godot.project") : "."
+    const godotDir = resolve(project.root, rel)
+    const rawBin = project.manifest.adapter?.godot?.bin
+    const bin = rawBin ? expandEnv(rawBin, process.env, "adapter.godot.bin") : process.env.GODOT_BIN
+    return { godotDir, ...(bin ? { bin } : {}) }
+  }
+  if (existsSync(join(absDir, "project.godot"))) {
+    const bin = process.env.GODOT_BIN
+    return { godotDir: absDir, ...(bin ? { bin } : {}) }
+  }
+  // Fall back to loadProject so the standard missing-manifest error is reported.
+  const project = await loadProject(absDir)
+  return { godotDir: project.root, ...(process.env.GODOT_BIN ? { bin: process.env.GODOT_BIN } : {}) }
+}
+
+async function cmdGodotInspect(dir: string, json: boolean, out: Out): Promise<number> {
+  const { godotDir } = await resolveGodotDirAndBin(dir)
+  const inspection = await inspectGodotProject(godotDir)
+  if (json) {
+    out.line(JSON.stringify(inspection, null, 2))
+    return 0
+  }
+  out.line(`project: ${inspection.applicationName ?? basename(inspection.root)} (${inspection.root})`)
+  out.line(`main scene: ${inspection.mainScene ?? "(none)"}`)
+  if (inspection.viewportWidth !== undefined && inspection.viewportHeight !== undefined) {
+    out.line(`viewport: ${inspection.viewportWidth}x${inspection.viewportHeight}`)
+  }
+  out.line(
+    `autoloads (${inspection.autoloads.length}): ${
+      inspection.autoloads.length > 0
+        ? inspection.autoloads.map((a) => `${a.name}=${a.singleton ? "*" : ""}${a.path}`).join(", ")
+        : "(none)"
+    }`,
+  )
+  out.line(
+    `input actions (${inspection.inputActions.length}): ${
+      inspection.inputActions.length > 0 ? inspection.inputActions.join(", ") : "(none)"
+    }`,
+  )
+  if (inspection.enabledPlugins.length > 0) {
+    out.line(`enabled plugins: ${inspection.enabledPlugins.join(", ")}`)
+  }
+  out.line(`scenes (${inspection.scenes.length}):`)
+  for (const s of inspection.scenes) {
+    out.line(`  ${s.path}  (${plural(s.nodes.length, "node")}, ${plural(s.connections.length, "connection")})`)
+  }
+  out.line(`scripts (${inspection.scripts.length}):`)
+  for (const sc of inspection.scripts) {
+    const meta = [
+      sc.className ? `class_name ${sc.className}` : "",
+      sc.extends ? `extends ${sc.extends}` : "",
+      sc.isTool ? "@tool" : "",
+    ]
+      .filter(Boolean)
+      .join(", ")
+    out.line(`  ${sc.path}${meta ? `  (${meta})` : ""}`)
+  }
+  if (inspection.resources.length > 0) {
+    out.line(`resources (${inspection.resources.length}):`)
+    for (const r of inspection.resources) {
+      out.line(`  ${r.path}  (${r.type}${r.scriptClass ? `:${r.scriptClass}` : ""})`)
+    }
+  }
+  return 0
+}
+
+async function cmdGodotCheck(dir: string, o: { includeAddons: boolean; json: boolean }, out: Out): Promise<number> {
+  const { godotDir, bin } = await resolveGodotDirAndBin(dir)
+  const result = await checkGodotProject(godotDir, {
+    ...(bin ? { bin } : {}),
+    includeAddons: o.includeAddons,
+  })
+  if (o.json) {
+    out.line(JSON.stringify(result, null, 2))
+    return result.ok ? 0 : 1
+  }
+  for (const d of result.diagnostics) {
+    const loc = d.column !== undefined ? `${d.file}:${d.line}:${d.column}` : `${d.file}:${d.line}`
+    out.line(`${d.severity.padEnd(7)} ${loc}: ${d.message}`)
+  }
+  out.line(`godot check: ${result.ok ? "ok" : "failed"} (${plural(result.checked.length, "script")} checked, ${plural(result.diagnostics.length, "diagnostic")})`)
+  return result.ok ? 0 : 1
+}
+
+async function cmdGodotProbe(
+  dir: string,
+  o: { scene: string | undefined; steps: string | undefined; outDir: string | undefined; json: boolean },
+  out: Out,
+): Promise<number> {
+  const scene = o.scene?.trim()
+  if (!scene) throw new UsageError("godot probe needs --scene <res://...>")
+  if (o.steps === undefined) throw new UsageError("godot probe needs --steps <json>")
+  let steps: unknown
+  try {
+    steps = JSON.parse(o.steps)
+  } catch (e) {
+    throw new UsageError(`invalid JSON for --steps: ${(e as Error).message}`)
+  }
+  if (!Array.isArray(steps) || steps.length === 0) {
+    throw new UsageError("--steps must be a non-empty JSON array of probe step objects")
+  }
+  const { godotDir, bin } = await resolveGodotDirAndBin(dir)
+  await ensureGodotClassCache(godotDir)
+  const result = await probeGodotScene(
+    godotDir,
+    {
+      scene,
+      steps: steps as ProbeStep[],
+      ...(o.outDir ? { outDir: o.outDir } : {}),
+    },
+    {
+      ...(bin ? { bin } : {}),
+      ...(o.outDir ? { outDir: o.outDir } : {}),
+    },
+  )
+  if (o.json) {
+    out.line(JSON.stringify(result, null, 2))
+    return result.ok ? 0 : 1
+  }
+  out.line(`godot probe ${result.scene}: ${result.ok ? "ok" : "failed"} (${plural(result.steps.length, "step")}, ${plural(result.snapshots.length, "snapshot")})`)
+  for (const snap of result.snapshots) {
+    out.line(`snapshot "${snap.label}" (${plural(snap.nodes.length, "node")})${snap.screenshot ? `  screenshot: ${snap.screenshot}` : ""}`)
+    for (const n of snap.nodes) {
+      const extras: string[] = []
+      if (n.text !== undefined) extras.push(`text=${JSON.stringify(n.text)}`)
+      if (n.position !== undefined) extras.push(`pos=${JSON.stringify(n.position)}`)
+      if (n.props && Object.keys(n.props).length > 0) extras.push(`props=${JSON.stringify(n.props)}`)
+      out.line(`  ${n.path} (${n.class})${extras.length ? `  ${extras.join(" ")}` : ""}`)
+    }
+  }
+  for (const w of result.warnings) out.line(`warning ${w}`)
+  for (const e of result.errors) out.line(`error   ${e}`)
+  return result.ok ? 0 : 1
+}
+
+async function cmdTablesCheck(dir: string, json: boolean, out: Out): Promise<number> {
+  const project = await loadProject(dir)
+  const diagnostics = await validateDataTables(project)
+  const errors = diagnostics.filter((d) => d.severity === "error").length
+  const ok = errors === 0
+  if (json) {
+    out.line(JSON.stringify({ ok, diagnostics }, null, 2))
+    return ok ? 0 : 1
+  }
+  for (const d of diagnostics) {
+    const loc = d.span ? `${d.span.file}:${d.span.line} ` : ""
+    out.line(`${d.severity.padEnd(6)} ${loc}${d.message}  (${d.code})`)
+  }
+  out.line(`tables check: ${ok ? "ok" : `failed (${plural(errors, "error")})`}`)
+  return ok ? 0 : 1
+}
+
+async function cmdReviewUnified(dir: string, json: boolean, out: Out): Promise<number> {
+  const project = await loadProject(dir)
+  const items = await listUnifiedReviews(project)
+  if (json) {
+    out.line(JSON.stringify({ items }, null, 2))
+    return 0
+  }
+  if (items.length === 0) {
+    out.line("no review threads or board marks")
+    return 0
+  }
+  for (const item of items) {
+    const where = item.source === "thread" ? `shot:${item.shotId ?? "?"}` : `board:${item.board ?? "?"}`
+    const promo = item.promotedFromThreadId ? `  (promoted from ${item.promotedFromThreadId})` : ""
+    out.line(`[${item.source}] ${item.id}  [${item.status}]  ${where}  ${item.createdAt}${item.summary ? `  ${item.summary}` : ""}${promo}`)
+  }
   return 0
 }
 

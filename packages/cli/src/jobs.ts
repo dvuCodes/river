@@ -177,6 +177,21 @@ export interface AssetStudioArgs extends AssetArgs {
   svg?: string | undefined
   "svg-file"?: string | undefined
 }
+
+export interface AudioArgs {
+  root: string
+  prompt?: string | undefined
+  kind?: string | undefined
+  out?: string | undefined
+  provider?: string | undefined
+  duration?: string | undefined
+  seed?: string | undefined
+  voice?: string | undefined
+  model?: string | undefined
+  "base-url"?: string | undefined
+  overwrite?: boolean | undefined
+  json?: boolean | undefined
+}
 const BACKENDS: readonly AgentBackend[] = ["claude-code", "api-key"]
 const DEFAULT_JOB_MODEL = "claude-sonnet-5-5"
 const MODEL_HINT = "a model id: letters, digits and . _ : - only, starting with a letter or digit (for example claude-sonnet-5-5, claude-opus-5-5, claude-haiku-4-5)"
@@ -1083,4 +1098,109 @@ export async function cmdAssetStudio(sub: string | undefined, a: AssetStudioArgs
     default:
       return usage("use list, show, generate, edit-svg or save")
   }
+}
+
+/** `river providers [--json]`: list registered LLM, image, and audio providers. */
+export async function cmdProviders(a: { json?: boolean | undefined }, out: Out): Promise<number> {
+  const agent = await import("@river/agent")
+  const llm = agent.listLlmProviders()
+  const image = agent.listImageProviders()
+  const audio = agent.listAudioProviders()
+  if (a.json) {
+    out.line(JSON.stringify({ llm, image, audio }, null, 2))
+    return 0
+  }
+  out.line("LLM providers:")
+  for (const p of llm) {
+    out.line(`  ${p.id}  ${p.label}  (default: ${p.defaultModel}, tools=${p.supportsTools}, stream=${p.supportsStreaming})`)
+  }
+  out.line("Image providers:")
+  for (const p of image) {
+    out.line(`  ${p.id}  ${p.label}  (default: ${p.defaultModel})`)
+  }
+  out.line("Audio providers:")
+  for (const p of audio) {
+    out.line(`  ${p.id}  ${p.label}  (kinds: ${p.supportedKinds.join(", ")}, offline=${p.offline})`)
+  }
+  return 0
+}
+
+/** `river audio providers|generate`. */
+export async function cmdAudio(sub: string | undefined, a: AudioArgs, out: Out, err: Out): Promise<number> {
+  const usage = (msg: string) => {
+    err.line(`river audio: ${msg}`)
+    return 2
+  }
+  const agent = await import("@river/agent")
+  if (sub === "providers") {
+    const providers = agent.listAudioProviders()
+    if (a.json) {
+      out.line(JSON.stringify({ providers }, null, 2))
+      return 0
+    }
+    for (const p of providers) {
+      out.line(`${p.id}  ${p.label}`)
+      out.line(`  kinds: ${p.supportedKinds.join(", ")}  offline=${p.offline}`)
+      if (p.envKeys.length > 0) out.line(`  env keys: ${p.envKeys.join(", ")}`)
+      if (p.defaultModel) out.line(`  default model: ${p.defaultModel}`)
+    }
+    return 0
+  }
+  if (sub === "generate") {
+    const prompt = a.prompt?.trim()
+    if (!prompt) return usage('generate needs a prompt (positional "<prompt>" or --prompt "...")')
+    if (!a.out?.trim()) return usage("generate needs --out <relPath>")
+    const kind = (a.kind?.trim().toLowerCase() || "sfx") as (typeof agent.AUDIO_KINDS)[number]
+    if (!agent.AUDIO_KINDS.includes(kind)) {
+      return usage(`--kind must be one of ${agent.AUDIO_KINDS.join(", ")}, got ${JSON.stringify(a.kind)}`)
+    }
+    let durationSec: number | undefined
+    if (a.duration !== undefined) {
+      const n = Number(a.duration)
+      if (!Number.isFinite(n) || n < 0.05 || n > 15) {
+        return usage("--duration must be a number between 0.05 and 15 seconds")
+      }
+      durationSec = n
+    }
+    let seed: number | undefined
+    if (a.seed !== undefined) {
+      const n = Number(a.seed)
+      if (!/^-?\d+$/.test(a.seed) || !Number.isSafeInteger(n)) {
+        return usage("--seed must be an integer")
+      }
+      seed = n
+    }
+    if (a.provider !== undefined) {
+      try {
+        agent.getAudioProvider(a.provider)
+      } catch (e) {
+        return usage((e as Error).message)
+      }
+    }
+    const root = (await loadProject(a.root)).root
+    const res = await agent.generateProjectAudio({
+      workspaceRoot: root,
+      prompt,
+      kind,
+      outFile: a.out.trim(),
+      ...(a.provider ? { provider: a.provider } : {}),
+      ...(durationSec !== undefined ? { durationSec } : {}),
+      ...(seed !== undefined ? { seed } : {}),
+      ...(a.voice?.trim() ? { voice: a.voice.trim() } : {}),
+      ...(a.model?.trim() ? { model: a.model.trim() } : {}),
+      ...(a["base-url"]?.trim() ? { baseUrl: a["base-url"].trim() } : {}),
+      ...(a.overwrite ? { overwrite: true } : {}),
+    })
+    if (a.json) {
+      out.line(JSON.stringify(res, null, 2))
+      return 0
+    }
+    out.line(
+      terminalText(
+        `wrote ${res.file} (${res.bytes} bytes, ${res.durationSec.toFixed(2)}s, ${res.mimeType}, ${res.provider}${res.preset ? `/${res.preset}` : ""})`,
+      ),
+    )
+    return 0
+  }
+  return usage("use providers or generate")
 }

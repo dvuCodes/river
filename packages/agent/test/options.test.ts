@@ -54,11 +54,15 @@ describe("buildQueryOptions", () => {
     expect(story).not.toContain("mcp__river__story_write_passage")
     expect(story).not.toContain("mcp__river__game_export")
     expect(story).toContain("mcp__river__asset_studio_list")
-    expect(story).toHaveLength(24)
+    expect(story).toContain("mcp__river__audio_providers")
+    expect(story).toContain("mcp__river__scene_inspect")
+    expect(story).toContain("mcp__river__game_check")
+    expect(story).toHaveLength(27)
 
     const impl = buildQueryOptions(req({ mode: "implement", planId: "p_1" }), deps()).allowedTools!
     expect(impl).not.toContain("mcp__river__implement_edit")
     expect(impl).not.toContain("mcp__river__frames_capture")
+    expect(impl).not.toContain("mcp__river__runtime_probe")
     expect(impl).not.toContain("mcp__river__game_export")
   })
 

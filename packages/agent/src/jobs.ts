@@ -128,6 +128,11 @@ export interface JobDeps {
    * wrote it), so a caller can cancel the look without supplying its own runTurn. It does not stop the render.
    */
   signal?: AbortSignal
+  /**
+   * Bounded self-repair rounds when the initial turn finishes without a valid lint-passing script.
+   * Default 0 unless opted in (clamped 0..2). Never bypasses human SHA-256 script approval.
+   */
+  maxRepairRounds?: number
 }
 
 /** A script a job waits on, as the user must see it before approving. */
@@ -600,6 +605,12 @@ function queuedJob(mark: Mark, board: string, settings: JobAgentSettings, parent
 }
 
 export const NO_SESSION = /No conversation found with session ID/
+export const CONCEPT_REPAIR_ASK = "Concept script repair."
+
+function clampConceptRepairRounds(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value)) return 0
+  return Math.max(0, Math.min(2, Math.trunc(value)))
+}
 
 /**
  * One concept-mode turn in `dir` (the job's worktree), resuming session `resume` when given. Collects the session
@@ -665,12 +676,41 @@ async function runConceptTurn(project: Project, settings: JobAgentSettings, job:
     }
     sessionId = result.sessionId
     if (signal.aborted) return await dismiss(root, await loadJob(root, job.id))
-    const kept = sessionId ? { sessionId } : {}
 
     const folder = conceptPath(job.conceptId)
-    const scripts = await writtenScripts(path.join(dir, folder))
-    const problem = scriptsProblem(folder, scripts, result.errors)
-    if (problem) return await fail(root, job, problem, kept)
+    let scripts = await writtenScripts(path.join(dir, folder))
+    let problem = scriptsProblem(folder, scripts, result.errors)
+
+    const repairLimit = clampConceptRepairRounds(deps.maxRepairRounds)
+    for (let round = 0; round < repairLimit && problem && !signal.aborted; round++) {
+      const repairAsk = [
+        `${CONCEPT_REPAIR_ASK} Your concept scripts could not move to user approval:`,
+        problem,
+        "",
+        `Fix the issues and rewrite the script(s) in ${folder}/ using concept_write so every script passes concept lint cleanly, then reply with your closing note.`,
+      ].join("\n")
+      const freshRepair = { ...fresh, prompt: `${ask.prompt}\n\n${repairAsk}` }
+      let repaired = await conceptTurn(
+        dir,
+        job,
+        settings,
+        sessionId ? { ...fresh, prompt: repairAsk, resume: sessionId } : freshRepair,
+        signal,
+        deps,
+        runTurn,
+      )
+      if (sessionId && !signal.aborted && repaired.errors.some((e) => NO_SESSION.test(e))) {
+        repaired = await conceptTurn(dir, job, settings, freshRepair, signal, deps, runTurn)
+      }
+      if (repaired.sessionId) sessionId = repaired.sessionId
+      if (repaired.texts.length > 0) result = { ...result, texts: repaired.texts }
+      if (signal.aborted) return await dismiss(root, await loadJob(root, job.id))
+      scripts = await writtenScripts(path.join(dir, folder))
+      problem = scriptsProblem(folder, scripts, repaired.errors)
+    }
+
+    const finalKept = sessionId ? { sessionId } : {}
+    if (problem) return await fail(root, job, problem, finalKept)
 
     let headSha = ""
     const records: JobScriptRecord[] = []
@@ -681,7 +721,7 @@ async function runConceptTurn(project: Project, settings: JobAgentSettings, job:
     }
     const summary = clip(result.texts.at(-1) || `The concept artist wrote ${records.map((r) => path.posix.basename(r.file)).join(", ")}.`, SUMMARY_MAX)
     await layoutAnswer(root, job, records, summary)
-    return await transition(root, job, "approval", { headSha, summary, scripts: records, ...kept }, summary)
+    return await transition(root, job, "approval", { headSha, summary, scripts: records, ...finalKept }, summary)
   } catch (err) {
     const ended = await fail(root, job, errMsg(err), sessionId ? { sessionId } : {})
     // Dismissed by another process while this one set up: its dismiss could not see the cards or worktree made after it.

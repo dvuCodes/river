@@ -6,15 +6,18 @@
  * - "plan":      READ-ONLY on game files. Answers a review thread with a ChangePlan (draft).
  * - "implement": runs an APPROVED ChangePlan. It can edit only the files the plan names
  *                (core `assertEditAllowed`), then capture the plan's shots again.
+ * - "build":     full game authoring mode. Can edit stories, files inside manifest.editable,
+ *                state schema, river.json safe keys, brief, export stories, capture frames,
+ *                and use Asset Studio. Every mutating call asks the user first with a diff.
  * - "concept":   a concept job's turn, run in the job's worktree. It can write only in
  *                concepts/<conceptId>/ (draw.gd, or options draw_a.gd..draw_e.gd). Nothing runs them here.
  * - "writer":    a writing job's turn, run in the job's worktree. It writes takes (A/B/C versions of passages) only
  *                as .river/writing/<writingId>/take_<v>.json; nothing touches the story until the user accepts a take.
  *
- * Every "story" and "implement" turn starts with a git checkpoint of the game repo.
+ * Every "story", "implement", and "build" turn starts with a git checkpoint of the game repo.
  */
 
-export type AgentMode = "story" | "plan" | "implement" | "concept" | "writer"
+export type AgentMode = "story" | "plan" | "implement" | "build" | "concept" | "writer"
 
 /** Models River knows by name. Any other id that passes isValidModel is accepted too (a newer model, a custom one). */
 export const KNOWN_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-4-5"] as const
@@ -148,6 +151,9 @@ export const READ_TOOLS = [
   "story_pacing",
   "story_simulate",
   "asset_studio_list",
+  "audio_providers",
+  "scene_inspect",
+  "game_check",
 ] as const
 
 export const WRITE_TOOLS = [
@@ -179,6 +185,15 @@ export const WRITE_TOOLS = [
   "asset_studio_generate",
   "asset_studio_edit_svg",
   "asset_studio_save",
+  "file_create",
+  "file_edit",
+  "file_delete",
+  "state_schema_edit",
+  "manifest_edit",
+  "story_create",
+  "brief_edit",
+  "audio_generate",
+  "runtime_probe",
 ] as const
 
 export type RiverToolName = (typeof READ_TOOLS)[number] | (typeof WRITE_TOOLS)[number]
@@ -191,7 +206,30 @@ export type RiverToolName = (typeof READ_TOOLS)[number] | (typeof WRITE_TOOLS)[n
 export const MODE_TOOLS: Record<AgentMode, readonly RiverToolName[]> = {
   story: [...READ_TOOLS, "story_write_passage", "story_add_passage", "story_rename_passage", "story_delete_passage", "story_batch_edit", "voice_note", "game_export"],
   plan: [...READ_TOOLS, "review_reply", "plan_save"],
-  implement: [...READ_TOOLS, "implement_edit", "frames_capture", "plan_mark_implemented", "review_reply", "game_export"],
+  implement: [...READ_TOOLS, "implement_edit", "frames_capture", "runtime_probe", "plan_mark_implemented", "review_reply", "game_export"],
+  build: [
+    ...READ_TOOLS,
+    "story_write_passage",
+    "story_add_passage",
+    "story_rename_passage",
+    "story_delete_passage",
+    "story_batch_edit",
+    "voice_note",
+    "file_create",
+    "file_edit",
+    "file_delete",
+    "state_schema_edit",
+    "manifest_edit",
+    "story_create",
+    "brief_edit",
+    "game_export",
+    "frames_capture",
+    "runtime_probe",
+    "asset_studio_generate",
+    "asset_studio_edit_svg",
+    "asset_studio_save",
+    "audio_generate",
+  ],
   concept: [...READ_TOOLS, "concept_write"],
   writer: [...READ_TOOLS, "writing_write"],
 }

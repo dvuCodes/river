@@ -74,8 +74,8 @@ export async function startAgentTurn(req: AgentTurnRequest, h: AgentTurnHandlers
   if (h.signal?.aborted) return emitError("Turn aborted.")
 
   let checkpointRef: string | undefined
-  // "concept" and "writer" turns run in their job's own worktree, so only these two need a checkpoint.
-  if (req.mode === "story" || req.mode === "implement") {
+  // "concept" and "writer" turns run in their job's own worktree, so only direct repo authoring modes need a checkpoint.
+  if (req.mode === "story" || req.mode === "implement" || req.mode === "build") {
     try {
       checkpointRef = (await checkpoint(project.root, `${req.mode}: ${req.prompt.slice(0, 60)}`)).ref
     } catch (err) {

@@ -5,7 +5,10 @@ import type { CanUseTool, PermissionResult } from "@anthropic-ai/claude-agent-sd
 import {
   assertConceptFile,
   assertEditAllowed,
+  BRIEF_FILE,
+  loadSchema,
   loadStory,
+  normalizeRel,
   passageById,
   safePath,
   updatePassageText,
@@ -119,6 +122,31 @@ export function summarizeToolCall(tool: string, input: Record<string, unknown>):
       return `Write take ${(str(input, "variant") ?? "?").toUpperCase()}${str(input, "caption") ? `: ${str(input, "caption")}` : ""}`
     case "game_export":
       return file ? `Export story ${file}` : "Export all stories"
+    case "file_create":
+      return `Create ${file ?? "?"}`
+    case "file_edit":
+      return `Edit ${file ?? "?"}`
+    case "file_delete":
+      return `Delete ${file ?? "?"}`
+    case "state_schema_edit": {
+      const v = str(input, "variable") ?? "?"
+      return input.remove === true ? `Remove state variable ${v}` : `Update state variable ${v}`
+    }
+    case "manifest_edit": {
+      const keys = ["shots", "editable", "copyBudgets", "imageGen"].filter((k) => input[k] !== undefined)
+      return `Update river.json${keys.length > 0 ? ` (${keys.join(", ")})` : ""}`
+    }
+    case "story_create":
+      return `Create story ${file ?? "?"}${str(input, "title") ? ` ("${str(input, "title")}")` : ""}`
+    case "brief_edit":
+      return `Update brief (${BRIEF_FILE})${str(input, "section") ? ` [${str(input, "section")}]` : ""}`
+    case "audio_generate":
+      return `Generate ${str(input, "kind") ?? "sfx"} audio -> ${str(input, "outFile", "out") ?? "?"}`
+    case "runtime_probe": {
+      const scene = str(input, "scene") ?? "?"
+      const n = Array.isArray(input.steps) ? input.steps.length : 0
+      return `Probe Godot scene ${scene} (${n} step${n === 1 ? "" : "s"})`
+    }
     default:
       return `${tool}${file ? ` ${file}` : ""}`
   }
@@ -131,6 +159,45 @@ async function readRel(project: Project, rel: string): Promise<string> {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return ""
     throw err
   }
+}
+
+function previewBriefUpdate(
+  current: string,
+  opts: { section?: string; content: string; mode: "replace" | "append" },
+): string {
+  const norm = current.replace(/\r\n?/g, "\n")
+  const body = opts.content.replace(/\r\n?/g, "\n").trim()
+  if (!opts.section) {
+    const base = norm.replace(/\n+$/, "")
+    return base ? `${base}\n\n${body}\n` : `${body}\n`
+  }
+  const trimmed = opts.section.trim()
+  const heading = /^#{1,6}\s+/.test(trimmed) ? trimmed : `## ${trimmed}`
+  const m = /^(#{1,6})\s+(.+)$/.exec(heading)!
+  const level = m[1]!.length
+  const titleLower = m[2]!.trim().toLowerCase()
+  const lines = norm ? norm.replace(/\n+$/, "").split("\n") : []
+  const start = lines.findIndex((ln) => {
+    const hm = /^(#{1,6})\s+(.+)$/.exec(ln.trim())
+    return hm !== null && hm[1]!.length === level && hm[2]!.trim().toLowerCase() === titleLower
+  })
+  if (start === -1) {
+    const base = norm.replace(/\n+$/, "")
+    return base ? `${base}\n\n${heading}\n\n${body}\n` : `${heading}\n\n${body}\n`
+  }
+  let end = lines.findIndex((ln, i) => {
+    if (i <= start) return false
+    const hm = /^(#{1,6})\s+/.exec(ln.trim())
+    return hm !== null && hm[1]!.length <= level
+  })
+  if (end === -1) end = lines.length
+  const bodyLines = body.split("\n")
+  if (opts.mode === "append") {
+    let insertAt = end
+    while (insertAt > start + 1 && lines[insertAt - 1]!.trim() === "") insertAt--
+    return `${[...lines.slice(0, insertAt), "", ...bodyLines, ...(end < lines.length ? [""] : []), ...lines.slice(end)].join("\n").replace(/\n+$/, "")}\n`
+  }
+  return `${[...lines.slice(0, start + 1), "", ...bodyLines, ...(end < lines.length ? [""] : []), ...lines.slice(end)].join("\n").replace(/\n+$/, "")}\n`
 }
 
 /**
@@ -183,8 +250,8 @@ export async function proposedDiff(project: Project, tool: string, input: Record
       // Both sides through writeTwee3, so the diff shows the edits and nothing the writer normalises.
       return unifiedDiff(writeTwee3(story), writeTwee3(applyStoryEdits(story, edits)), file) || undefined
     }
-    if (tool === "implement_edit") {
-      // Mirrors river-mcp: { planId, file, oldText, newText }, oldText must occur exactly once.
+    if (tool === "implement_edit" || tool === "file_edit") {
+      // Mirrors river-mcp: { file, oldText, newText }, oldText must occur exactly once.
       const file = str(input, "file")
       if (!file || typeof input.oldText !== "string" || input.oldText === "" || typeof input.newText !== "string") return undefined
       const before = await readRel(project, file)
@@ -198,6 +265,63 @@ export async function proposedDiff(project: Project, tool: string, input: Record
       if (at === -1 || before.indexOf(find, at + find.length) !== -1) return undefined
       const after = before.slice(0, at) + put + before.slice(at + find.length)
       return unifiedDiff(before, after, file) || undefined
+    }
+    if (tool === "file_create") {
+      const file = str(input, "file")
+      if (!file || typeof input.content !== "string") return undefined
+      return unifiedDiff("", input.content, file) || undefined
+    }
+    if (tool === "file_delete") {
+      const file = str(input, "file")
+      if (!file) return undefined
+      const before = await readRel(project, file)
+      return before ? unifiedDiff(before, "", file) || undefined : undefined
+    }
+    if (tool === "state_schema_edit") {
+      const variable = str(input, "variable")
+      if (!variable) return undefined
+      const stateRel = normalizeRel(project.manifest.state) ?? project.manifest.state
+      const before = await readRel(project, stateRel)
+      const current = await loadSchema(project)
+      const next: Record<string, unknown> = { ...current }
+      if (input.remove === true) {
+        if (!(variable in current)) return undefined
+        delete next[variable]
+      } else {
+        if (typeof input.decl !== "object" || input.decl === null) return undefined
+        next[variable] = input.decl
+      }
+      return unifiedDiff(before, `${JSON.stringify(next, null, 2)}\n`, stateRel) || undefined
+    }
+    if (tool === "manifest_edit") {
+      const before = await readRel(project, "river.json")
+      if (!before) return undefined
+      const parsed = JSON.parse(before.replace(/^\uFEFF/, "")) as Record<string, unknown>
+      const next: Record<string, unknown> = { ...parsed }
+      for (const k of ["shots", "editable", "copyBudgets", "imageGen"] as const) {
+        if (input[k] !== undefined) next[k] = input[k]
+      }
+      return unifiedDiff(before, `${JSON.stringify(next, null, 2)}\n`, "river.json") || undefined
+    }
+    if (tool === "story_create") {
+      const file = str(input, "file")
+      const title = str(input, "title")
+      if (!file || !title) return undefined
+      const start = str(input, "startPassage") ?? "Start"
+      const body = typeof input.rawText === "string" ? input.rawText.replace(/\r\n?/g, "\n").replace(/\n+$/, "") : "@end\n--\nThe story begins here."
+      const tags = Array.isArray(input.tags) ? input.tags.filter((t): t is string => typeof t === "string") : []
+      const tagPart = tags.length > 0 ? ` [${tags.join(" ")}]` : ""
+      const preview = `:: StoryTitle\n${title}\n\n:: StoryData\n{\n  "ifid": "<generated>",\n  "start": ${JSON.stringify(start)}\n}\n\n:: ${start}${tagPart}\n${body}\n`
+      return unifiedDiff("", preview, file) || undefined
+    }
+    if (tool === "brief_edit") {
+      const content = typeof input.content === "string" ? input.content : undefined
+      if (!content) return undefined
+      const section = str(input, "section")
+      const mode = input.mode === "append" ? "append" : "replace"
+      const before = await readRel(project, BRIEF_FILE)
+      const after = previewBriefUpdate(before, { ...(section ? { section } : {}), content, mode })
+      return unifiedDiff(before, after, BRIEF_FILE) || undefined
     }
   } catch {
     return undefined
@@ -280,6 +404,28 @@ export async function decideToolCall(ctx: PolicyContext, toolName: string, input
     if (!file) return deny("implement_edit needs a file")
     try {
       assertEditAllowed(ctx.project, ctx.plan, file)
+    } catch (err) {
+      return deny((err as Error).message)
+    }
+  }
+  if (tool === "file_create" || tool === "file_edit" || tool === "file_delete") {
+    const file = str(input, "file", "path")
+    if (!file) return deny(`${tool} needs a file`)
+    const rel = normalizeRel(file)
+    if (!rel) return deny(`path "${file}" must be relative to the project root, without '..'`)
+    const relLower = rel.toLowerCase()
+    if (relLower === ".git" || relLower.startsWith(".git/")) return deny(`river: edit of ${JSON.stringify(rel)} denied: .git is protected`)
+    const syntheticPlan: ChangePlan = {
+      id: "build",
+      title: "build",
+      rationale: "build",
+      status: "approved",
+      createdAt: "",
+      recapture: [],
+      steps: [{ file: rel, change: tool }],
+    }
+    try {
+      assertEditAllowed(ctx.project, syntheticPlan, rel)
     } catch (err) {
       return deny((err as Error).message)
     }

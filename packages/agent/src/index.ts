@@ -52,6 +52,7 @@ export {
   repliesAfter,
   reviseJob,
   startConceptJob,
+  CONCEPT_REPAIR_ASK,
   CONCEPT_ROLE,
   type ConceptJobRequest,
   type JobAgentSettings,
@@ -72,6 +73,7 @@ export {
   writingJobCards,
   TAKE_VARIANTS,
   WRITER_ROLE,
+  WRITING_REPAIR_ASK,
   WritingTakeSchema,
   type WritingJobDeps,
   type WritingJobRequest,
@@ -110,4 +112,6 @@ export {
   type StudioTurnExportResult,
 } from "./asset-studio"
 export * from "./image/index"
+export * from "./audio/index"
+export * from "./providers/llm"
 export { applyStoryEdits, newPassage, touchedPassages, StoryEditSchema, StoryEditsSchema, type StoryEdit } from "./story-edits"

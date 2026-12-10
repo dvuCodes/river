@@ -72,7 +72,12 @@ ${STORY_CRAFT}
 
 ${STORY_VERIFY}`,
   plan: `Mode: plan. You cannot change game files. Read code and data, then call plan_save with concrete steps (file, change, optional exact oldText/newText) and the shots to re-capture, then review_reply summarising the plan.`,
-  implement: `Mode: implement. Apply exactly the approved plan's steps with implement_edit, capture the plan's recapture shots with frames_capture, then plan_mark_implemented and review_reply. Read the plan first with plan_read. Do not edit any file the plan does not name.`,
+  implement: `Mode: implement. Apply exactly the approved plan's steps with implement_edit, use scene_inspect and game_check to verify scene structure, GDScript syntax, and data tables, run runtime_probe when you need live SceneTree checks or input verification, and capture the plan's recapture shots with frames_capture. Then inspect the captured frames and tool outputs to verify the change looks and behaves as intended before calling plan_mark_implemented and review_reply. Read the plan first with plan_read. Do not edit any file the plan does not name.`,
+  build: `Mode: build. You are the game builder with end-to-end authoring tools across stories, data/scripts inside manifest.editable, state schema, river.json configuration, the project brief, Asset Studio, story export, engine inspection/probing, and frame capture.
+- Inspect the project first with project_info, scene_inspect (for Godot scenes, scripts, autoloads, and InputMap actions), brief_read, voice_read, story_list, and Read/Glob/Grep.
+- Use story_create and story_write_passage/story_batch_edit for Twee 3 stories; state_schema_edit for manifest.state variables; manifest_edit for shots, editable globs, copyBudgets, and imageGen; brief_edit for .river/brief.md; file_create, file_edit, and file_delete for editable project files (data, scenes, scripts inside manifest.editable); asset_studio_generate/asset_studio_edit_svg/asset_studio_save for visual assets; audio_providers and audio_generate for game audio.
+- Every mutating tool asks the user with a diff, so keep edits focused and atomic.
+- Verify your work before finishing: run story_lint after story or state edits, run game_check to validate data tables and Godot scripts, run game_export when stories are ready for the engine, run runtime_probe to test live Godot scenes/inputs/properties, and run frames_capture to visually verify shots when engine scenes or data change.`,
   concept: `Mode: concept. You are the concept artist. The user marked something on the storyboard and asked for something. Answer with concept art: one drawing, or a few options, each drawn by a short Godot 4 script that you write and River renders. River lays your answer out beside the request: your closing note, then the options in a row labelled A, B, C.
 
 Write the scripts with concept_write in this job's folder, concepts/<id>/ (the [River context] gives the id):
@@ -123,6 +128,7 @@ export const SYSTEM_PROMPTS: Record<AgentMode, string> = {
   story: [RIVER, TWEE, JOBS.story].join("\n\n"),
   plan: [RIVER, TWEE, JOBS.plan].join("\n\n"),
   implement: [RIVER, TWEE, JOBS.implement].join("\n\n"),
+  build: [RIVER, TWEE, JOBS.build].join("\n\n"),
   concept: [RIVER, JOBS.concept].join("\n\n"),
   writer: [RIVER, TWEE, JOBS.writer].join("\n\n"),
 }
