@@ -6,7 +6,31 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import type { EngineAdapter, Project, ShotDef } from "@river/core"
 
+export {
+  checkGodotProject,
+  parseGodotDiagnostics,
+  type CheckGodotProjectOptions,
+  type GodotCheckResult,
+  type GodotDiagnostic,
+} from "./check"
 export { conceptScriptProblem, lintConceptScript, renderConcept, type RenderConceptRequest } from "./concept"
+export {
+  inspectGodotProject,
+  parseProjectGodot,
+  parseTresHeader,
+  parseTscn,
+  type GodotAutoload,
+  type GodotExtResource,
+  type GodotProjectConfig,
+  type GodotProjectInspection,
+  type GodotResourceSummary,
+  type GodotSceneSummary,
+  type GodotScriptSummary,
+  type TresResourceHeader,
+  type TscnConnection,
+  type TscnNode,
+  type TscnScene,
+} from "./inspect"
 export {
   KIT_API,
   KIT_FILE,
@@ -17,7 +41,23 @@ export {
   kitFileAction,
   kitFileText,
 } from "./kit"
+export {
+  GODOT_PROBE_SCRIPT,
+  probeGodotScene,
+  type ProbeNodeDigest,
+  type ProbeOptions,
+  type ProbeResult,
+  type ProbeSnapshot,
+  type ProbeSpec,
+  type ProbeStep,
+  type ProbeStepResult,
+} from "./probe"
 export { linesToRead, type LineToRead } from "./reading"
+export {
+  buildGodotSpriteFramesTres,
+  type BuildGodotSpriteFramesOptions,
+  type SpriteFramesAnimationSpec,
+} from "./sprite-frames"
 
 /** Absolute path to the bundled Godot 4 runtime addon (`addons/river/`). */
 export const GODOT_RUNTIME_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "runtime", "addons", "river")
