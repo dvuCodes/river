@@ -591,7 +591,7 @@ function queuedJob(mark: Mark, board: string, settings: JobAgentSettings, parent
     board,
     role: CONCEPT_ROLE,
     model: settings.model,
-    backend: settings.backend,
+    backend: settings.backend === "claude-code" || settings.backend === "gemini-cli" ? "claude-code" : "api-key",
     status: "queued",
     conceptId: id,
     baseSha: "",

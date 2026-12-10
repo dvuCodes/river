@@ -153,7 +153,7 @@ export function systemPrompt(req: Pick<AgentTurnRequest, "mode" | "brief" | "voi
   return parts.join("\n\n")
 }
 
-/** Turn context added in front of the user's prompt (ids the tools need). */
+/** Turn context added in front of the user's prompt (ids the tools need and live UI context). */
 export function turnContext(req: AgentTurnRequest): string {
   const lines: string[] = []
   if (req.storyFile) lines.push(`Open story file: ${req.storyFile}`)
@@ -161,5 +161,18 @@ export function turnContext(req: AgentTurnRequest): string {
   if (req.planId) lines.push(`Approved plan: ${req.planId}`)
   if (req.conceptId) lines.push(`Concept id: ${req.conceptId} (write concepts/${req.conceptId}/draw.gd, or options draw_a.gd..draw_e.gd)`)
   if (req.writingId) lines.push(`Writing job: ${req.writingId} (write takes with writing_write, variants a..e)`)
+  const ctx = req.activeContext
+  if (ctx) {
+    if (ctx.stage?.trim()) lines.push(`Active stage: ${ctx.stage.trim()}`)
+    if (ctx.selectedPassageId?.trim()) lines.push(`Selected passage: ${ctx.selectedPassageId.trim()}`)
+    if (ctx.activeShotId?.trim()) lines.push(`Active shot: ${ctx.activeShotId.trim()}`)
+    if (ctx.selectedAsset?.trim()) lines.push(`Selected asset: ${ctx.selectedAsset.trim()}`)
+    if (ctx.lintSummary?.trim()) lines.push(`Lint summary: ${ctx.lintSummary.trim()}`)
+  }
   return lines.length ? `[River context]\n${lines.join("\n")}\n\n` : ""
+}
+
+/** Compose the full user prompt with any River turn context and active UI context prefixed. */
+export function composeUserPrompt(req: AgentTurnRequest): string {
+  return turnContext(req) + req.prompt
 }
