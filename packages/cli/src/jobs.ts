@@ -1,8 +1,10 @@
+import { randomBytes } from "node:crypto"
 import { existsSync } from "node:fs"
-import { readFile } from "node:fs/promises"
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
 import {
   applySvgEdits,
+  assertAssetTargetPath,
   ASSET_CATEGORIES,
   ASSET_OUTPUT_FORMATS,
   ASSET_VARIANTS,
@@ -28,7 +30,11 @@ import {
   NOTE_CARD_W,
   occupiedRects,
   passageById,
+  PIXEL_SNAP_SAMPLE_MODES,
+  pixelSnapPng,
   placeRow,
+  POSE_DIRECTIONS,
+  POSE_PRESETS,
   replyToMark,
   safePath,
   saveCard,
@@ -45,6 +51,10 @@ import {
   type ImageSizePreset,
   type Job,
   type MarkStatusChange,
+  type PixelSnapOptions,
+  type PixelSnapSampleMode,
+  type PoseDirection,
+  type PosePreset,
   type SceneLightingMode,
   type SceneReflectionMode,
   type SceneShadowMode,
@@ -160,8 +170,41 @@ export interface AssetArgs {
   atmosphere?: string | undefined
   "base-url"?: string | undefined
   "api-mode"?: string | undefined
+  "style-key"?: string | undefined
+  "no-style-key"?: boolean | undefined
+  "cell-size"?: string | undefined
+  "snap-width"?: string | undefined
+  "snap-height"?: string | undefined
+  "snap-mode"?: string | undefined
+  upscale?: boolean | undefined
   "no-brief"?: boolean | undefined
   overwrite?: boolean | undefined
+  json?: boolean | undefined
+  cwd?: string | undefined
+  session?: string | undefined
+  turn?: string | undefined
+  source?: string | undefined
+  hint?: string | undefined
+  frame?: string[] | undefined
+  "frames-file"?: string | undefined
+  cols?: string | undefined
+  fps?: string | undefined
+  "godot-tres"?: string | undefined
+  "with-normal"?: boolean | undefined
+  "normal-out"?: string | undefined
+  views?: string | undefined
+  "design-sheet"?: string | undefined
+  "pose-guide"?: string | undefined
+  "pose-preset"?: string | undefined
+  direction?: string | undefined
+  "frame-count"?: string | undefined
+  plan?: string | undefined
+  legend?: string | undefined
+  "legend-file"?: string | undefined
+  "tile-width"?: string | undefined
+  "tile-height"?: string | undefined
+  overlap?: string | undefined
+  "tiles-dir"?: string | undefined
 }
 
 export interface AssetStudioArgs extends AssetArgs {
@@ -189,6 +232,10 @@ export interface AudioArgs {
   voice?: string | undefined
   model?: string | undefined
   "base-url"?: string | undefined
+  source?: string | undefined
+  "min-hz"?: string | undefined
+  "max-hz"?: string | undefined
+  "bottom-quarter"?: boolean | undefined
   overwrite?: boolean | undefined
   json?: boolean | undefined
 }
@@ -690,6 +737,13 @@ function parseAssetOptions(
     "target-dir"?: string | undefined
     "base-url"?: string | undefined
     "api-mode"?: string | undefined
+    "style-key"?: string | undefined
+    "no-style-key"?: boolean | undefined
+    "cell-size"?: string | undefined
+    "snap-width"?: string | undefined
+    "snap-height"?: string | undefined
+    "snap-mode"?: string | undefined
+    upscale?: boolean | undefined
   },
   agent: typeof import("@river/agent"),
 ): AssetJobSettings | string {
@@ -794,6 +848,35 @@ function parseAssetOptions(
     }
     settings.apiMode = a["api-mode"] as GeminiApiMode
   }
+  if (a["no-style-key"]) {
+    settings.styleKey = false
+  } else if (a["style-key"]?.trim()) {
+    settings.styleKey = a["style-key"].trim()
+  }
+  const pixelSnap: PixelSnapOptions = {}
+  if (a["cell-size"] !== undefined) {
+    const n = Number(a["cell-size"])
+    if (!Number.isFinite(n) || n <= 0) return "--cell-size must be a positive number"
+    pixelSnap.cellSize = n
+  }
+  if (a["snap-width"] !== undefined) {
+    const n = Number(a["snap-width"])
+    if (!/^\d+$/.test(a["snap-width"]) || n < 1) return "--snap-width must be a positive integer"
+    pixelSnap.targetWidth = n
+  }
+  if (a["snap-height"] !== undefined) {
+    const n = Number(a["snap-height"])
+    if (!/^\d+$/.test(a["snap-height"]) || n < 1) return "--snap-height must be a positive integer"
+    pixelSnap.targetHeight = n
+  }
+  if (a["snap-mode"] !== undefined) {
+    if (!PIXEL_SNAP_SAMPLE_MODES.includes(a["snap-mode"] as PixelSnapSampleMode)) {
+      return `--snap-mode must be one of ${PIXEL_SNAP_SAMPLE_MODES.join(", ")}`
+    }
+    pixelSnap.sampleMode = a["snap-mode"] as PixelSnapSampleMode
+  }
+  if (a.upscale) pixelSnap.upscaleToSource = true
+  if (Object.keys(pixelSnap).length > 0) settings.pixelSnap = pixelSnap
   return settings
 }
 
@@ -916,7 +999,241 @@ export async function cmdAsset(sub: string | undefined, a: AssetArgs, out: Out, 
     out.line(`wrote ${res.file} (${res.width}x${res.height}, ${res.mimeType}, ${res.provider}/${res.model})`)
     return 0
   }
-  return usage("use providers or generate")
+  if (sub === "snap") {
+    if (!a.source?.trim()) return usage("snap needs --source <relPath>")
+    if (!a.out?.trim()) return usage("snap needs --out <relPath>")
+    const s = parseAssetOptions(a, agent)
+    if (typeof s === "string") return usage(s)
+    const project = await loadProject(a.root)
+    const srcRel = assertAssetTargetPath(project, a.source.trim(), "image/png")
+    const outRel = assertAssetTargetPath(project, a.out.trim(), "image/png")
+    const outAbs = safePath(project, outRel)
+    if (!a.overwrite && existsSync(outAbs)) {
+      throw new Error(`river: ${outRel} already exists; pass --overwrite to replace it`)
+    }
+    const bytes = await readFile(safePath(project, srcRel))
+    const snapOpts: PixelSnapOptions = {
+      ...(typeof s.pixelSnap === "object" ? s.pixelSnap : {}),
+      ...(s.colorFont?.palette ? { palette: s.colorFont.palette } : project.manifest.imageGen?.palette ? { palette: project.manifest.imageGen.palette } : {}),
+    }
+    const res = pixelSnapPng(bytes, snapOpts)
+    await mkdir(path.dirname(outAbs), { recursive: true })
+    const tmp = path.join(path.dirname(outAbs), `.${path.basename(outAbs)}.${randomBytes(6).toString("hex")}.tmp`)
+    await writeFile(tmp, res.bytes)
+    try {
+      await rename(tmp, outAbs)
+    } catch (e) {
+      await rm(tmp, { force: true }).catch(() => {})
+      throw e
+    }
+    if (a.json) {
+      out.line(JSON.stringify({ file: outRel, width: res.width, height: res.height, gridWidth: res.gridWidth, gridHeight: res.gridHeight, paletteUsed: res.paletteUsed }, null, 2))
+      return 0
+    }
+    out.line(`snapped ${outRel} (${res.width}x${res.height}, grid ${res.gridWidth}x${res.gridHeight}, ${res.paletteUsed.length} colors)`)
+    return 0
+  }
+  const parsePosInt = (flag: string, raw: string | undefined): number | string | undefined => {
+    if (raw === undefined) return undefined
+    const n = Number(raw)
+    if (!/^\d+$/.test(raw) || !Number.isSafeInteger(n) || n < 1) return `${flag} must be a positive integer`
+    return n
+  }
+  const parseNonNegInt = (flag: string, raw: string | undefined): number | string | undefined => {
+    if (raw === undefined) return undefined
+    const n = Number(raw)
+    if (!/^\d+$/.test(raw) || !Number.isSafeInteger(n) || n < 0) return `${flag} must be a non-negative integer`
+    return n
+  }
+  const parsePosNum = (flag: string, raw: string | undefined): number | string | undefined => {
+    if (raw === undefined) return undefined
+    const n = Number(raw)
+    if (!Number.isFinite(n) || n <= 0) return `${flag} must be a positive number`
+    return n
+  }
+  if (sub === "normal-map") {
+    if (!a.source?.trim() && !a.session?.trim()) return usage("normal-map needs --source <relPath> or --session <id>")
+    if (a.source?.trim() && a.session?.trim()) return usage("normal-map takes --source or --session, not both")
+    const s = parseAssetOptions(a, agent)
+    if (typeof s === "string") return usage(s)
+    const root = (await loadProject(a.root)).root
+    const res = await agent.generateNormalMap({
+      workspaceRoot: root,
+      ...(a.source?.trim() ? { sourceFile: a.source.trim() } : {}),
+      ...(a.session?.trim() ? { sessionId: a.session.trim() } : {}),
+      ...(a.turn?.trim() ? { turnId: a.turn.trim() } : {}),
+      ...(a.out?.trim() ? { outFile: a.out.trim() } : {}),
+      ...(a.hint?.trim() ? { hint: a.hint.trim() } : {}),
+      ...(a.overwrite ? { overwrite: true } : {}),
+      provider: s.provider,
+      model: s.model,
+      baseUrl: s.baseUrl,
+      apiMode: s.apiMode,
+      aspectRatio: s.aspectRatio,
+      size: s.size,
+    })
+    if (a.json) {
+      out.line(JSON.stringify(res, null, 2))
+      return 0
+    }
+    out.line(`wrote ${res.file} (${res.width}x${res.height}, normal map for ${res.sourceFile})`)
+    return 0
+  }
+  if (sub === "animate") {
+    if (!a.source?.trim()) return usage("animate needs --source <baseSprite.png>")
+    if (!a.out?.trim()) return usage("animate needs --out <sheet.png>")
+    let frames: string[] = [...(a.frame ?? [])]
+    if (a["frames-file"]) {
+      const raw = await readFile(path.resolve(a.cwd ?? process.cwd(), a["frames-file"]), "utf8")
+      const parsed = JSON.parse(raw) as unknown
+      if (!Array.isArray(parsed) || !parsed.every((v) => typeof v === "string")) {
+        return usage("--frames-file must be a JSON array of frame description strings")
+      }
+      frames = [...frames, ...parsed]
+    }
+    if (frames.length === 0) return usage('animate needs --frame "..." (repeatable) or --frames-file <json>')
+    const cols = parsePosInt("--cols", a.cols)
+    if (typeof cols === "string") return usage(cols)
+    const fps = parsePosNum("--fps", a.fps)
+    if (typeof fps === "string") return usage(fps)
+    const s = parseAssetOptions(a, agent)
+    if (typeof s === "string") return usage(s)
+    const root = (await loadProject(a.root)).root
+    const res = await agent.generateCopyDescribeAnimation({
+      workspaceRoot: root,
+      baseSpriteFile: a.source.trim(),
+      frames,
+      ...(a.prompt?.trim() ? { description: a.prompt.trim() } : {}),
+      outFile: a.out.trim(),
+      ...(cols !== undefined ? { cols } : {}),
+      ...(fps !== undefined ? { fps } : {}),
+      ...(a["godot-tres"]?.trim() ? { godotSpriteFramesOut: a["godot-tres"].trim() } : {}),
+      ...(a["with-normal"] ? { withNormalMap: true } : {}),
+      ...(a["normal-out"]?.trim() ? { normalMapOut: a["normal-out"].trim() } : {}),
+      ...(a.overwrite ? { overwrite: true } : {}),
+      ...s,
+    })
+    if (a.json) {
+      out.line(JSON.stringify(res, null, 2))
+      return 0
+    }
+    out.line(`wrote ${res.file} (${res.width}x${res.height}, ${res.frameCount} frames in ${res.cols}x${res.rows} grid)`)
+    return 0
+  }
+  if (sub === "design-sheet") {
+    if (!a.prompt?.trim()) return usage('design-sheet needs --prompt "..."')
+    if (!a.out?.trim()) return usage("design-sheet needs --out <sheet.png>")
+    const views = a.views !== undefined ? Number(a.views) : 4
+    if (views !== 4 && views !== 8) return usage("--views must be 4 or 8")
+    const s = parseAssetOptions(a, agent)
+    if (typeof s === "string") return usage(s)
+    const root = (await loadProject(a.root)).root
+    const res = await agent.generateDesignSheet({
+      workspaceRoot: root,
+      characterPrompt: a.prompt.trim(),
+      views,
+      ...(a.ref?.length ? { references: a.ref } : {}),
+      outFile: a.out.trim(),
+      ...(a.overwrite ? { overwrite: true } : {}),
+      ...s,
+    })
+    if (a.json) {
+      out.line(JSON.stringify(res, null, 2))
+      return 0
+    }
+    out.line(`wrote ${res.file} (${res.width}x${res.height}, ${res.views}-view design sheet)`)
+    return 0
+  }
+  if (sub === "pose-animate") {
+    if (!a["design-sheet"]?.trim()) return usage("pose-animate needs --design-sheet <sheet.png>")
+    if (!a.out?.trim()) return usage("pose-animate needs --out <anim.png>")
+    if (a["pose-preset"] && !POSE_PRESETS.includes(a["pose-preset"] as PosePreset)) {
+      return usage(`--pose-preset must be one of ${POSE_PRESETS.join(", ")}`)
+    }
+    if (a.direction && !POSE_DIRECTIONS.includes(a.direction as PoseDirection)) {
+      return usage(`--direction must be one of ${POSE_DIRECTIONS.join(", ")}`)
+    }
+    const frameCount = parsePosInt("--frame-count", a["frame-count"])
+    if (typeof frameCount === "string") return usage(frameCount)
+    const cols = parsePosInt("--cols", a.cols)
+    if (typeof cols === "string") return usage(cols)
+    const fps = parsePosNum("--fps", a.fps)
+    if (typeof fps === "string") return usage(fps)
+    const s = parseAssetOptions(a, agent)
+    if (typeof s === "string") return usage(s)
+    const root = (await loadProject(a.root)).root
+    const res = await agent.generatePoseGuidedAnimation({
+      workspaceRoot: root,
+      designSheetFile: a["design-sheet"].trim(),
+      ...(a["pose-guide"]?.trim() ? { poseGuideFile: a["pose-guide"].trim() } : {}),
+      ...(a["pose-preset"] ? { posePreset: a["pose-preset"] as PosePreset } : {}),
+      ...(a.direction ? { direction: a.direction as PoseDirection } : {}),
+      ...(frameCount !== undefined ? { frameCount } : {}),
+      ...(cols !== undefined ? { cols } : {}),
+      ...(fps !== undefined ? { fps } : {}),
+      ...(a.prompt?.trim() ? { prompt: a.prompt.trim() } : {}),
+      ...(a["godot-tres"]?.trim() ? { godotSpriteFramesOut: a["godot-tres"].trim() } : {}),
+      ...(a["with-normal"] ? { withNormalMap: true } : {}),
+      ...(a["normal-out"]?.trim() ? { normalMapOut: a["normal-out"].trim() } : {}),
+      outFile: a.out.trim(),
+      ...(a.overwrite ? { overwrite: true } : {}),
+      ...s,
+    })
+    if (a.json) {
+      out.line(JSON.stringify(res, null, 2))
+      return 0
+    }
+    out.line(`wrote ${res.file} (${res.width}x${res.height}, ${res.frameCount} pose-guided frames)`)
+    return 0
+  }
+  if (sub === "paint-map") {
+    if (!a.plan?.trim()) return usage("paint-map needs --plan <layout.png>")
+    if (!a.out?.trim()) return usage("paint-map needs --out <map.png>")
+    const rawLegend = a.legend ?? (a["legend-file"] ? await readFile(path.resolve(a.cwd ?? process.cwd(), a["legend-file"]), "utf8") : undefined)
+    if (!rawLegend) return usage("paint-map needs --legend <json> or --legend-file <path>")
+    let legend: Record<string, string>
+    try {
+      const parsed = JSON.parse(rawLegend) as unknown
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return usage("map legend must be a JSON object mapping HEX colors to surface names")
+      }
+      legend = parsed as Record<string, string>
+    } catch (e) {
+      return usage(`invalid legend JSON: ${(e as Error).message}`)
+    }
+    const tileWidth = parsePosInt("--tile-width", a["tile-width"])
+    if (typeof tileWidth === "string") return usage(tileWidth)
+    const tileHeight = parsePosInt("--tile-height", a["tile-height"])
+    if (typeof tileHeight === "string") return usage(tileHeight)
+    const overlapPx = parseNonNegInt("--overlap", a.overlap)
+    if (typeof overlapPx === "string") return usage(overlapPx)
+    const s = parseAssetOptions(a, agent)
+    if (typeof s === "string") return usage(s)
+    const root = (await loadProject(a.root)).root
+    const res = await agent.paintTiledMap({
+      workspaceRoot: root,
+      planFile: a.plan.trim(),
+      outFile: a.out.trim(),
+      legend,
+      ...(tileWidth !== undefined ? { tileWidth } : {}),
+      ...(tileHeight !== undefined ? { tileHeight } : {}),
+      ...(overlapPx !== undefined ? { overlapPx } : {}),
+      ...(a["tiles-dir"]?.trim() ? { saveTilesDir: a["tiles-dir"].trim() } : {}),
+      ...(a.prompt?.trim() ? { prompt: a.prompt.trim() } : {}),
+      ...(a["with-normal"] ? { withNormalMap: true } : {}),
+      ...(a["normal-out"]?.trim() ? { normalMapOut: a["normal-out"].trim() } : {}),
+      ...(a["godot-tres"]?.trim() ? { godotCanvasTextureOut: a["godot-tres"].trim() } : {}),
+      ...(a.overwrite ? { overwrite: true } : {}),
+      ...s,
+    })
+    if (a.json) {
+      out.line(JSON.stringify(res, null, 2))
+      return 0
+    }
+    out.line(`wrote ${res.file} (${res.width}x${res.height}, ${res.cols}x${res.rows} tiles, overlap ${res.overlapPx}px)`)
+    return 0
+  }
+  return usage("use providers, generate, snap, normal-map, animate, design-sheet, pose-animate or paint-map")
 }
 
 function printStudioTurn(turn: AssetStudioTurn, sink: Out, prefix = "  "): void {
@@ -1202,5 +1519,51 @@ export async function cmdAudio(sub: string | undefined, a: AudioArgs, out: Out, 
     )
     return 0
   }
-  return usage("use providers or generate")
+  if (sub === "spectrogram") {
+    if (!a.source?.trim()) return usage("spectrogram needs --source <spectrogram.png>")
+    if (!a.out?.trim()) return usage("spectrogram needs --out <sound.wav>")
+    let durationSec: number | undefined
+    if (a.duration !== undefined) {
+      const n = Number(a.duration)
+      if (!Number.isFinite(n) || n < 0.05 || n > 30) return usage("--duration must be a number between 0.05 and 30 seconds")
+      durationSec = n
+    }
+    let minFreqHz: number | undefined
+    if (a["min-hz"] !== undefined) {
+      const n = Number(a["min-hz"])
+      if (!Number.isFinite(n) || n < 20) return usage("--min-hz must be a finite number >= 20")
+      minFreqHz = n
+    }
+    let maxFreqHz: number | undefined
+    if (a["max-hz"] !== undefined) {
+      const n = Number(a["max-hz"])
+      if (!Number.isFinite(n) || n < 20) return usage("--max-hz must be a finite number >= 20")
+      maxFreqHz = n
+    }
+    let seed: number | undefined
+    if (a.seed !== undefined) {
+      const n = Number(a.seed)
+      if (!/^-?\d+$/.test(a.seed) || !Number.isSafeInteger(n)) return usage("--seed must be an integer")
+      seed = n
+    }
+    const root = (await loadProject(a.root)).root
+    const res = await agent.convertProjectSpectrogramToWav({
+      workspaceRoot: root,
+      spectrogramFile: a.source.trim(),
+      outFile: a.out.trim(),
+      ...(durationSec !== undefined ? { durationSec } : {}),
+      ...(minFreqHz !== undefined ? { minFreqHz } : {}),
+      ...(maxFreqHz !== undefined ? { maxFreqHz } : {}),
+      ...(seed !== undefined ? { seed } : {}),
+      ...(a["bottom-quarter"] ? { bottomQuarterOnly: true } : {}),
+      ...(a.overwrite ? { overwrite: true } : {}),
+    })
+    if (a.json) {
+      out.line(JSON.stringify(res, null, 2))
+      return 0
+    }
+    out.line(`wrote ${res.file} (${res.bytes} bytes, ${res.durationSec.toFixed(2)}s from ${res.sourceFile})`)
+    return 0
+  }
+  return usage("use providers, generate or spectrogram")
 }

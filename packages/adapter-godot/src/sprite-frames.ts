@@ -10,12 +10,27 @@ export interface SpriteFramesAnimationSpec {
 export interface BuildGodotSpriteFramesOptions {
   /** Godot resource path for the backing spritesheet texture (e.g. `res://art/hero.png`). */
   textureResPath: string
+  /** Optional paired tangent-space normal map path (e.g. `res://art/hero_n.png`) wrapped into a Godot 4 `CanvasTexture`. */
+  normalTextureResPath?: string
+  /** Optional Godot texture filter for the generated `CanvasTexture` (`"nearest"` default for pixel art, or `"linear"`). */
+  textureFilter?: "nearest" | "linear"
   /** Sliced sprite rectangles on the sheet. */
   sprites: readonly SpriteRect[]
   /** Named animations; defaults to a single `"default"` animation containing all sprites in order. */
   animations?: readonly SpriteFramesAnimationSpec[]
   /** Default playback speed in frames per second when an animation omits `fps`. Defaults to `8`. */
   defaultFps?: number
+}
+
+export interface BuildGodotCanvasTextureOptions {
+  /** Godot resource path for the diffuse/albedo texture (e.g. `res://art/tile.png`). */
+  diffuseResPath: string
+  /** Godot resource path for the paired tangent-space normal map (e.g. `res://art/tile_n.png`). */
+  normalResPath: string
+  /** Optional specular texture path. */
+  specularResPath?: string
+  /** Texture filtering mode (`"nearest"` = 1 for crisp pixel art; `"linear"` = 2). Defaults to `"nearest"`. */
+  textureFilter?: "nearest" | "linear"
 }
 
 function escapeGodotString(value: string): string {
@@ -91,19 +106,37 @@ export function buildGodotSpriteFramesTres(opts: BuildGodotSpriteFramesOptions):
     return { name, fps, loop, frames }
   })
 
+  const normalPath = opts.normalTextureResPath?.trim()
   const extId = "1_atlas"
-  const loadSteps = orderedSprites.length + 2
+  const normalExtId = "2_normal"
+  const canvasSubId = "CanvasTexture_1"
+  const loadSteps = orderedSprites.length + (normalPath ? 4 : 2)
   const lines: string[] = [
     `[gd_resource type="SpriteFrames" load_steps=${loadSteps} format=3]`,
     "",
     `[ext_resource type="Texture2D" path="${escapeGodotString(texturePath)}" id="${extId}"]`,
-    "",
   ]
+  if (normalPath) {
+    lines.push(`[ext_resource type="Texture2D" path="${escapeGodotString(normalPath)}" id="${normalExtId}"]`)
+  }
+  lines.push("")
 
+  if (normalPath) {
+    const filterCode = opts.textureFilter === "linear" ? 2 : 1
+    lines.push(
+      `[sub_resource type="CanvasTexture" id="${canvasSubId}"]`,
+      `diffuse_texture = ExtResource("${extId}")`,
+      `normal_texture = ExtResource("${normalExtId}")`,
+      `texture_filter = ${filterCode}`,
+      "",
+    )
+  }
+
+  const atlasRef = normalPath ? `SubResource("${canvasSubId}")` : `ExtResource("${extId}")`
   for (const { subId, rect } of orderedSprites) {
     lines.push(
       `[sub_resource type="AtlasTexture" id="${subId}"]`,
-      `atlas = ExtResource("${extId}")`,
+      `atlas = ${atlasRef}`,
       `region = Rect2(${formatGodotNum(rect.x)}, ${formatGodotNum(rect.y)}, ${formatGodotNum(rect.w)}, ${formatGodotNum(rect.h)})`,
       "",
     )
@@ -124,5 +157,40 @@ export function buildGodotSpriteFramesTres(opts: BuildGodotSpriteFramesOptions):
   })
 
   lines.push("[resource]", `animations = [${animBlocks.join(", ")}]`, "")
+  return lines.join("\n")
+}
+
+/**
+ * Generate a standalone Godot 4 `[gd_resource type="CanvasTexture" format=3]` `.tres` resource
+ * pairing a diffuse/albedo PNG with its tangent-space normal map (and optional specular map)
+ * so 2D sprites and map tiles react dynamically to `PointLight2D` / `DirectionalLight2D`.
+ */
+export function buildGodotCanvasTextureTres(opts: BuildGodotCanvasTextureOptions): string {
+  const diffusePath = opts.diffuseResPath.trim()
+  const normalPath = opts.normalResPath.trim()
+  if (!diffusePath) throw new Error("river: buildGodotCanvasTextureTres requires a non-empty diffuseResPath")
+  if (!normalPath) throw new Error("river: buildGodotCanvasTextureTres requires a non-empty normalResPath")
+  const specPath = opts.specularResPath?.trim()
+  const loadSteps = specPath ? 4 : 3
+  const filterCode = opts.textureFilter === "linear" ? 2 : 1
+  const lines: string[] = [
+    `[gd_resource type="CanvasTexture" load_steps=${loadSteps} format=3]`,
+    "",
+    `[ext_resource type="Texture2D" path="${escapeGodotString(diffusePath)}" id="1_diffuse"]`,
+    `[ext_resource type="Texture2D" path="${escapeGodotString(normalPath)}" id="2_normal"]`,
+  ]
+  if (specPath) {
+    lines.push(`[ext_resource type="Texture2D" path="${escapeGodotString(specPath)}" id="3_specular"]`)
+  }
+  lines.push(
+    "",
+    "[resource]",
+    'diffuse_texture = ExtResource("1_diffuse")',
+    'normal_texture = ExtResource("2_normal")',
+  )
+  if (specPath) {
+    lines.push('specular_texture = ExtResource("3_specular")')
+  }
+  lines.push(`texture_filter = ${filterCode}`, "")
   return lines.join("\n")
 }
