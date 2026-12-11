@@ -529,6 +529,7 @@ export function AgentView(props: {
   followAgent?: boolean
   onToggleFollowAgent?(): void
   compact?: boolean
+  hideTileChrome?: boolean
   active?: boolean
 }) {
   const {
@@ -548,6 +549,7 @@ export function AgentView(props: {
     followAgent = true,
     onToggleFollowAgent,
     compact = false,
+    hideTileChrome = false,
     active = true,
   } = props
   const [model, setModel] = useState<AgentModel>(status?.model ?? "claude-opus-5-5")
@@ -661,11 +663,94 @@ export function AgentView(props: {
 
   const activeThreadInList = session.threads.some((t) => t.id === session.chatId)
 
+  const providerControls = (
+    <>
+      <select
+        className="agent-select"
+        aria-label="Agent provider"
+        value={backend}
+        onChange={(e) => pickBackend(e.target.value as AgentBackend)}
+        title="Switch AI provider"
+      >
+        {QUICK_BACKENDS.map((b) => (
+          <option key={b.id} value={b.id}>
+            {b.short}
+          </option>
+        ))}
+      </select>
+      <select
+        className="agent-select agent-model-select"
+        aria-label="Agent model"
+        value={model}
+        onChange={(e) => pickModel(e.target.value as AgentModel)}
+        title="Switch model"
+      >
+        {modelOptions(status?.knownModels, model).map((m) => (
+          <option key={m} value={m}>
+            {modelLabel(m)}
+          </option>
+        ))}
+      </select>
+      {backend === "gemini-api" && (
+        <select
+          className="agent-select agent-think-select"
+          aria-label="Thinking level"
+          value={thinkingLevel}
+          onChange={(e) => pickThinking(e.target.value as ThinkingLevel)}
+          title="Gemini thinking depth"
+        >
+          {THINKING_LEVELS.map((t) => (
+            <option key={t.id} value={t.id}>
+              Think: {t.label}
+            </option>
+          ))}
+        </select>
+      )}
+    </>
+  )
+
+  const threadControls = (
+    <>
+      <select
+        className="agent-select agent-thread-select"
+        aria-label="Chat thread"
+        value={activeThreadInList ? session.chatId : "__current__"}
+        onChange={(e) => {
+          const id = e.target.value
+          if (id === "__current__") return
+          void session.loadThread(id).then((loadedMode) => {
+            if (loadedMode) setCtx({ mode: loadedMode })
+          })
+        }}
+      >
+        {!activeThreadInList && <option value="__current__">Current thread</option>}
+        {session.threads.map((t) => (
+          <option key={t.id} value={t.id}>
+            {t.title} ({t.messageCount})
+          </option>
+        ))}
+      </select>
+      <button
+        type="button"
+        className="btn-tiny"
+        data-action="new-chat-thread"
+        disabled={session.running}
+        onClick={session.reset}
+        title="Start a new chat thread"
+      >
+        + New
+      </button>
+      <button type="button" className="btn-tiny" onClick={onSettings} title="Agent keys & settings">
+        Keys
+      </button>
+    </>
+  )
+
   return (
-    <div className={cx("view agent-root", compact && "is-compact")}>
+    <div className={cx("view agent-root", compact && "is-compact", hideTileChrome && "is-tile-hosted")}>
       <div className="agent-header">
         <div className="agent-header-row">
-          <span className="tb-label">Agent</span>
+          {!hideTileChrome && <span className="tb-label">Agent</span>}
           <div className="seg agent-mode-seg" role="tablist" aria-label="Agent mode">
             {PRIMARY_MODES.map((m) => (
               <button
@@ -724,7 +809,7 @@ export function AgentView(props: {
           >
             Worktree
           </button>
-          {onToggleExpand && (
+          {!hideTileChrome && onToggleExpand && (
             <button
               type="button"
               className="icon-btn agent-head-icon"
@@ -736,7 +821,7 @@ export function AgentView(props: {
               {compact ? "⤢" : "⤡"}
             </button>
           )}
-          {compact && onCloseRail && (
+          {!hideTileChrome && compact && onCloseRail && (
             <button
               type="button"
               className="icon-btn agent-head-icon"
@@ -750,84 +835,17 @@ export function AgentView(props: {
           )}
         </div>
 
-        <div className="agent-header-row agent-controls-row">
-          <select
-            className="agent-select"
-            aria-label="Agent provider"
-            value={backend}
-            onChange={(e) => pickBackend(e.target.value as AgentBackend)}
-            title="Switch AI provider"
-          >
-            {QUICK_BACKENDS.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.short}
-              </option>
-            ))}
-          </select>
-          <select
-            className="agent-select agent-model-select"
-            aria-label="Agent model"
-            value={model}
-            onChange={(e) => pickModel(e.target.value as AgentModel)}
-            title="Switch model"
-          >
-            {modelOptions(status?.knownModels, model).map((m) => (
-              <option key={m} value={m}>
-                {modelLabel(m)}
-              </option>
-            ))}
-          </select>
-          {backend === "gemini-api" && (
-            <select
-              className="agent-select agent-think-select"
-              aria-label="Thinking level"
-              value={thinkingLevel}
-              onChange={(e) => pickThinking(e.target.value as ThinkingLevel)}
-              title="Gemini thinking depth"
-            >
-              {THINKING_LEVELS.map((t) => (
-                <option key={t.id} value={t.id}>
-                  Think: {t.label}
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
-
-        <div className="agent-header-row agent-threads-row">
-          <select
-            className="agent-select agent-thread-select"
-            aria-label="Chat thread"
-            value={activeThreadInList ? session.chatId : "__current__"}
-            onChange={(e) => {
-              const id = e.target.value
-              if (id === "__current__") return
-              void session.loadThread(id).then((loadedMode) => {
-                if (loadedMode) setCtx({ mode: loadedMode })
-              })
-            }}
-          >
-            {!activeThreadInList && <option value="__current__">Current thread</option>}
-            {session.threads.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.title} ({t.messageCount})
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            className="btn-tiny"
-            data-action="new-chat-thread"
-            disabled={session.running}
-            onClick={session.reset}
-            title="Start a new chat thread"
-          >
-            + New
-          </button>
-          <button type="button" className="btn-tiny" onClick={onSettings} title="Agent keys & settings">
-            Keys
-          </button>
-        </div>
+        {hideTileChrome ? (
+          <div className="agent-header-row agent-controls-row agent-unified-row">
+            {providerControls}
+            {threadControls}
+          </div>
+        ) : (
+          <>
+            <div className="agent-header-row agent-controls-row">{providerControls}</div>
+            <div className="agent-header-row agent-threads-row">{threadControls}</div>
+          </>
+        )}
       </div>
 
       {worktreeOpen && (

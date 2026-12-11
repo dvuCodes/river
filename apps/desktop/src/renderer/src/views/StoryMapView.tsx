@@ -1,4 +1,5 @@
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { createPortal } from "react-dom"
 import type { CheckDataResult, Diagnostic } from "@river/core"
 import type { PassageDTO, PlaySnapshot, ProjectInfo, StoryDTO } from "../../../shared/api"
 import { NarrativeQaPanel } from "../components/NarrativeQaPanel"
@@ -258,7 +259,53 @@ function Inspector(props: {
   )
 }
 
-/** "+ Passage": a small form under the button for a name and optional tags; the new passage is selected once added. */
+function useAnchoredPopover(open: boolean, onClose: () => void) {
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const popRef = useRef<HTMLDivElement>(null)
+  const [pos, setPos] = useState<{ top: number; right: number } | null>(null)
+
+  const syncPos = useCallback(() => {
+    const el = triggerRef.current
+    if (!el) return
+    const rect = el.getBoundingClientRect()
+    setPos({
+      top: Math.round(rect.bottom + 6),
+      right: Math.max(8, Math.round(window.innerWidth - rect.right)),
+    })
+  }, [])
+
+  useEffect(() => {
+    if (!open) return
+    syncPos()
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null
+      if (!target) return
+      if (triggerRef.current?.contains(target) || popRef.current?.contains(target)) return
+      onClose()
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault()
+        onClose()
+      }
+    }
+    window.addEventListener("pointerdown", onPointerDown, true)
+    window.addEventListener("keydown", onKeyDown)
+    window.addEventListener("resize", syncPos)
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true)
+      window.removeEventListener("keydown", onKeyDown)
+      window.removeEventListener("resize", syncPos)
+    }
+  }, [open, onClose, syncPos])
+
+  const style: CSSProperties | undefined = pos
+    ? { position: "fixed", top: pos.top, right: pos.right, zIndex: 200 }
+    : undefined
+
+  return { triggerRef, popRef, style }
+}
+
 function AddPassage(props: {
   storyRel: string
   story: StoryDTO
@@ -271,6 +318,11 @@ function AddPassage(props: {
   const [tags, setTags] = useState("")
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const close = useCallback(() => {
+    setOpen(false)
+    setErr(null)
+  }, [])
+  const { triggerRef, popRef, style } = useAnchoredPopover(open, close)
   useEffect(() => {
     if (!prefill) return
     setName(prefill.name)
@@ -278,10 +330,6 @@ function AddPassage(props: {
     setErr(null)
     setOpen(true)
   }, [prefill])
-  const close = () => {
-    setOpen(false)
-    setErr(null)
-  }
   const taken = story.passages.some((p) => p.name === name.trim())
   const submit = async () => {
     const n = name.trim()
@@ -303,64 +351,91 @@ function AddPassage(props: {
   }
   return (
     <div className="tb-pop-wrap">
-      <button className={cx("btn", open && "is-on")} data-action="add-passage" onClick={() => (open ? close() : setOpen(true))} title="Add a passage to this story">
+      <button
+        ref={triggerRef}
+        type="button"
+        className={cx("btn", open && "is-on")}
+        data-action="add-passage"
+        onClick={() => (open ? close() : setOpen(true))}
+        title="Add a passage to this story"
+      >
         + Passage
       </button>
-      {open && (
-        <form
-          className="tb-pop add-passage"
-          onSubmit={(e) => {
-            e.preventDefault()
-            void submit()
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") {
-              e.preventDefault()
-              close()
-            }
-          }}
-        >
-          <label className="field">
-            <span>Name</span>
-            <input autoFocus value={name} placeholder="The old bridge" onChange={(e) => (setName(e.target.value), setErr(null))} aria-label="New passage name" />
-          </label>
-          <label className="field">
-            <span>Tags (optional)</span>
-            <input value={tags} placeholder="interrupt, night" onChange={(e) => setTags(e.target.value)} aria-label="New passage tags" />
-          </label>
-          {taken && <p className="err-note">A passage with this name already exists.</p>}
-          {err && <p className="err-note">{err}</p>}
-          <footer className="tb-pop-foot">
-            <button type="button" className="btn" onClick={close}>
-              Cancel
-            </button>
-            <button className="btn btn-primary" data-action="add-passage-confirm" disabled={busy || !name.trim() || taken}>
-              {busy ? "Adding…" : "Add"}
-            </button>
-          </footer>
-        </form>
-      )}
+      {open &&
+        style &&
+        createPortal(
+          <div ref={popRef} className="tb-pop add-passage" style={style}>
+            <form
+              className="tb-pop-form"
+              onSubmit={(e) => {
+                e.preventDefault()
+                void submit()
+              }}
+            >
+              <label className="field">
+                <span>Name</span>
+                <input autoFocus value={name} placeholder="The old bridge" onChange={(e) => (setName(e.target.value), setErr(null))} aria-label="New passage name" />
+              </label>
+              <label className="field">
+                <span>Tags (optional)</span>
+                <input value={tags} placeholder="interrupt, night" onChange={(e) => setTags(e.target.value)} aria-label="New passage tags" />
+              </label>
+              {taken && <p className="err-note">A passage with this name already exists.</p>}
+              {err && <p className="err-note">{err}</p>}
+              <footer className="tb-pop-foot">
+                <button type="button" className="btn" onClick={close}>
+                  Cancel
+                </button>
+                <button className="btn btn-primary" data-action="add-passage-confirm" disabled={busy || !name.trim() || taken}>
+                  {busy ? "Adding…" : "Add"}
+                </button>
+              </footer>
+            </form>
+          </div>,
+          document.body,
+        )}
     </div>
   )
 }
 
-/** "+ Story": create a new .twee story file inside manifest.stories. */
-function AddStoryButton(props: { onCreated(rel: string, project: ProjectInfo): void }) {
-  const { onCreated } = props
+type StoryMorePanel = "menu" | "new-story" | "check-data"
+
+function StoryMoreMenu(props: {
+  storyRel: string
+  hasStory: boolean
+  hasCheckData: boolean
+  onCreated(rel: string, project: ProjectInfo): void
+  onImported(rel: string, project: ProjectInfo, note: string): void
+  onStatus(status: { ok: boolean; text: string }, autoClearMs?: number): void
+  onError(msg: string): void
+}) {
+  const { storyRel, hasStory, hasCheckData, onCreated, onImported, onStatus, onError } = props
   const [open, setOpen] = useState(false)
+  const [panel, setPanel] = useState<StoryMorePanel>("menu")
   const [fileName, setFileName] = useState("")
   const [title, setTitle] = useState("")
-  const [err, setErr] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
-  const close = () => {
+  const [createErr, setCreateErr] = useState<string | null>(null)
+  const [busyAction, setBusyAction] = useState<"create" | "import" | "export" | "check" | null>(null)
+  const [checkResult, setCheckResult] = useState<CheckDataResult | null>(null)
+  const [checkErr, setCheckErr] = useState<string | null>(null)
+
+  const close = useCallback(() => {
     setOpen(false)
-    setErr(null)
-  }
-  const submit = async () => {
+    setPanel("menu")
+    setCreateErr(null)
+  }, [])
+  const { triggerRef, popRef, style } = useAnchoredPopover(open, close)
+
+  useEffect(() => {
+    setCheckResult(null)
+    setCheckErr(null)
+  }, [storyRel])
+
+  const createStory = async () => {
     const f = fileName.trim()
     if (!f) return
-    setBusy(true)
-    setErr(null)
+    setBusyAction("create")
+    setCreateErr(null)
     try {
       const res = await window.river.createStory(f, title.trim() || undefined)
       setFileName("")
@@ -368,157 +443,210 @@ function AddStoryButton(props: { onCreated(rel: string, project: ProjectInfo): v
       close()
       onCreated(res.rel, res.project)
     } catch (e) {
-      setErr(errorText(e))
+      setCreateErr(errorText(e))
     } finally {
-      setBusy(false)
+      setBusyAction(null)
     }
   }
-  return (
-    <div className="tb-pop-wrap">
-      <button className={cx("btn", open && "is-on")} data-action="add-story" onClick={() => (open ? close() : setOpen(true))} title="Create a new .twee story file">
-        + Story
-      </button>
-      {open && (
-        <form
-          className="tb-pop add-passage"
-          onSubmit={(e) => {
-            e.preventDefault()
-            void submit()
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") {
-              e.preventDefault()
-              close()
-            }
-          }}
-        >
-          <label className="field">
-            <span>File name</span>
-            <input autoFocus value={fileName} placeholder="chapter_2.twee" onChange={(e) => (setFileName(e.target.value), setErr(null))} aria-label="New story file name" />
-          </label>
-          <label className="field">
-            <span>Title (optional)</span>
-            <input value={title} placeholder="Chapter Two" onChange={(e) => setTitle(e.target.value)} aria-label="New story title" />
-          </label>
-          {err && <p className="err-note">{err}</p>}
-          <footer className="tb-pop-foot">
-            <button type="button" className="btn" onClick={close}>
-              Cancel
-            </button>
-            <button className="btn btn-primary" disabled={busy || !fileName.trim()}>
-              {busy ? "Creating…" : "Create"}
-            </button>
-          </footer>
-        </form>
-      )}
-    </div>
-  )
-}
 
-/** Import Twine 2 HTML story or archive into .twee file(s). */
-function ImportTwineButton(props: { onImported(rel: string, project: ProjectInfo, note: string): void; onError(msg: string): void }) {
-  const [busy, setBusy] = useState(false)
-  const run = async () => {
-    setBusy(true)
+  const importTwine = async () => {
+    setBusyAction("import")
     try {
       const res = await window.river.importTwine()
       if (!res) return
       const first = res.imported[0]
       if (first) {
-        props.onImported(first, res.project, `Imported ${res.imported.length} story file${res.imported.length === 1 ? "" : "s"} (${res.imported.join(", ")})`)
+        onImported(first, res.project, `Imported ${res.imported.length} story file${res.imported.length === 1 ? "" : "s"} (${res.imported.join(", ")})`)
       }
+      close()
     } catch (e) {
-      props.onError(errorText(e))
+      onError(errorText(e))
+      close()
     } finally {
-      setBusy(false)
+      setBusyAction(null)
     }
   }
-  return (
-    <button className="btn" data-action="import-twine" disabled={busy} onClick={() => void run()} title="Import a Twine 2 HTML story or archive into stories/">
-      {busy ? "Importing…" : "Import Twine"}
-    </button>
-  )
-}
 
-/** Export writes the story's JSON for the game; the result shows beside the button for a few seconds. */
-function ExportButton(props: { storyRel: string }) {
-  const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null)
-  const [busy, setBusy] = useState(false)
-  const timer = useRef<number | undefined>(undefined)
-  useEffect(() => () => window.clearTimeout(timer.current), [])
-  useEffect(() => setStatus(null), [props.storyRel])
-  const run = async () => {
-    setBusy(true)
-    window.clearTimeout(timer.current)
+  const exportStory = async () => {
+    setBusyAction("export")
     try {
-      const r = await window.river.exportStory(props.storyRel)
-      setStatus({ ok: true, text: `Wrote ${r.outFile} · ${r.passageCount} passages` })
-      timer.current = window.setTimeout(() => setStatus(null), 5_000)
+      const r = await window.river.exportStory(storyRel)
+      onStatus({ ok: true, text: `Wrote ${r.outFile} · ${r.passageCount} passages` }, 5_000)
+      close()
     } catch (e) {
-      setStatus({ ok: false, text: errorText(e) })
+      onStatus({ ok: false, text: errorText(e) })
+      close()
     } finally {
-      setBusy(false)
+      setBusyAction(null)
     }
   }
-  return (
-    <>
-      {status && (
-        <span className={cx("tb-status", !status.ok && "is-err")} data-export-status={status.ok ? "ok" : "err"} title={status.text}>
-          {status.text}
-        </span>
-      )}
-      <button className="btn" data-action="export-story" disabled={busy} onClick={() => void run()} title="Write this story's JSON export for the game">
-        {busy ? "Exporting…" : "Export"}
-      </button>
-    </>
-  )
-}
 
-/** Runs river.json's checkData command after a fresh export, and shows whether it passed and what it printed. */
-function CheckDataButton() {
-  const [open, setOpen] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [result, setResult] = useState<CheckDataResult | null>(null)
-  const [err, setErr] = useState<string | null>(null)
-  const run = async () => {
-    setOpen(true)
-    setBusy(true)
-    setErr(null)
+  const runCheckData = async () => {
+    setPanel("check-data")
+    setBusyAction("check")
+    setCheckErr(null)
     try {
-      setResult(await window.river.checkData())
+      setCheckResult(await window.river.checkData())
     } catch (e) {
-      setResult(null)
-      setErr(errorText(e))
+      setCheckResult(null)
+      setCheckErr(errorText(e))
     } finally {
-      setBusy(false)
+      setBusyAction(null)
     }
   }
+
   return (
     <div className="tb-pop-wrap">
       <button
-        className={cx("btn", result && !busy && (result.ok ? "is-pass" : "is-fail"))}
-        data-action="check-data"
-        disabled={busy}
-        onClick={() => void run()}
-        title="Export every story, then run river.json's checkData command"
+        ref={triggerRef}
+        type="button"
+        className={cx("btn tb-more-btn", open && "is-on")}
+        data-action="story-more-menu"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title="Story file actions"
+        onClick={() => (open ? close() : (setPanel("menu"), setOpen(true)))}
       >
-        {busy ? "Checking…" : result ? (result.ok ? "✓ Check data" : "✕ Check data") : "Check data"}
+        ⋯
       </button>
-      {open && !busy && (result || err) && (
-        <div className="tb-pop check-data" data-check-data={result ? (result.ok ? "pass" : "fail") : "error"}>
-          <header className="tb-pop-head">
-            <span className={cx("check-verdict", result?.ok ? "is-pass" : "is-fail")}>{result ? (result.ok ? "Passed" : "Failed") : "Could not run"}</span>
-            {result && <span className="mono sec-hint check-cmd">{result.command}</span>}
-            <span className="tb-spacer" />
-            <button className="icon-btn" onClick={() => setOpen(false)} aria-label="Close">
-              ×
-            </button>
-          </header>
-          {err && <p className="err-note">{err}</p>}
-          {result?.problem && <p className="err-note">{result.problem}</p>}
-          {result && (result.output.trim() ? <pre className="check-output mono">{result.output}</pre> : <p className="sec-hint">The command printed nothing.</p>)}
-        </div>
-      )}
+      {open &&
+        style &&
+        createPortal(
+          <div
+            ref={popRef}
+            className={cx("tb-pop", panel === "menu" && "tb-more-menu", panel === "check-data" && "check-data")}
+            style={style}
+            role={panel === "menu" ? "menu" : "dialog"}
+            aria-label="Story file actions"
+            data-check-data={panel === "check-data" && !busyAction ? (checkResult ? (checkResult.ok ? "pass" : "fail") : checkErr ? "error" : undefined) : undefined}
+          >
+            {panel === "menu" && (
+              <div className="tb-menu-list">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="tb-menu-item"
+                  data-action="add-story"
+                  disabled={busyAction !== null}
+                  onClick={() => {
+                    setCreateErr(null)
+                    setPanel("new-story")
+                  }}
+                >
+                  <span>+ New story</span>
+                  <span className="tb-menu-hint">.twee</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="tb-menu-item"
+                  data-action="import-twine"
+                  disabled={busyAction !== null}
+                  onClick={() => void importTwine()}
+                >
+                  <span>{busyAction === "import" ? "Importing…" : "Import Twine"}</span>
+                  <span className="tb-menu-hint">HTML</span>
+                </button>
+                {hasStory && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="tb-menu-item"
+                    data-action="export-story"
+                    disabled={busyAction !== null}
+                    onClick={() => void exportStory()}
+                  >
+                    <span>{busyAction === "export" ? "Exporting…" : "Export"}</span>
+                    <span className="tb-menu-hint">JSON</span>
+                  </button>
+                )}
+                {hasCheckData && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="tb-menu-item"
+                    data-action="check-data"
+                    disabled={busyAction !== null}
+                    onClick={() => void runCheckData()}
+                  >
+                    <span>
+                      {busyAction === "check"
+                        ? "Checking…"
+                        : checkResult
+                          ? checkResult.ok
+                            ? "✓ Check Data"
+                            : "✕ Check Data"
+                          : "Check Data"}
+                    </span>
+                    <span className="tb-menu-hint">verify</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {panel === "new-story" && (
+              <form
+                className="tb-pop-form"
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  void createStory()
+                }}
+              >
+                <header className="tb-pop-head">
+                  <span className="tb-label">New story</span>
+                  <span className="tb-spacer" />
+                  <button type="button" className="link-btn" onClick={() => setPanel("menu")}>
+                    Back
+                  </button>
+                </header>
+                <label className="field">
+                  <span>File name</span>
+                  <input autoFocus value={fileName} placeholder="chapter_2.twee" onChange={(e) => (setFileName(e.target.value), setCreateErr(null))} aria-label="New story file name" />
+                </label>
+                <label className="field">
+                  <span>Title (optional)</span>
+                  <input value={title} placeholder="Chapter Two" onChange={(e) => setTitle(e.target.value)} aria-label="New story title" />
+                </label>
+                {createErr && <p className="err-note">{createErr}</p>}
+                <footer className="tb-pop-foot">
+                  <button type="button" className="btn" onClick={close}>
+                    Cancel
+                  </button>
+                  <button className="btn btn-primary" disabled={busyAction === "create" || !fileName.trim()}>
+                    {busyAction === "create" ? "Creating…" : "Create"}
+                  </button>
+                </footer>
+              </form>
+            )}
+
+            {panel === "check-data" && (
+              <>
+                <header className="tb-pop-head">
+                  {busyAction === "check" ? (
+                    <span className="tb-label">Checking data…</span>
+                  ) : (
+                    <span className={cx("check-verdict", checkResult?.ok ? "is-pass" : "is-fail")}>
+                      {checkResult ? (checkResult.ok ? "Passed" : "Failed") : "Could not run"}
+                    </span>
+                  )}
+                  {checkResult && <span className="mono sec-hint check-cmd">{checkResult.command}</span>}
+                  <span className="tb-spacer" />
+                  <button type="button" className="link-btn" onClick={() => setPanel("menu")}>
+                    Back
+                  </button>
+                  <button type="button" className="icon-btn" onClick={close} aria-label="Close">
+                    ×
+                  </button>
+                </header>
+                {busyAction === "check" && <p className="sec-hint">Exporting stories and running checkData…</p>}
+                {checkErr && <p className="err-note">{checkErr}</p>}
+                {checkResult?.problem && <p className="err-note">{checkResult.problem}</p>}
+                {checkResult && !busyAction && (checkResult.output.trim() ? <pre className="check-output mono">{checkResult.output}</pre> : <p className="sec-hint">The command printed nothing.</p>)}
+              </>
+            )}
+          </div>,
+          document.body,
+        )}
     </div>
   )
 }
@@ -643,10 +771,21 @@ export function StoryMapView(props: {
   const [syncState, setSyncState] = useState<SyncState>({ kind: "idle" })
   const [addPrefill, setAddPrefill] = useState<{ name: string; nonce: number } | undefined>()
   const [importStatus, setImportStatus] = useState<{ ok: boolean; text: string } | null>(null)
+  const statusTimer = useRef<number | undefined>(undefined)
   const saveTimer = useRef<number | undefined>(undefined)
   const pendingMoves = useRef<{ rel: string; positions: Record<string, [number, number]> } | null>(null)
   const syncSeqRef = useRef(0)
   useSmokeReady("story-map", active && mapReady && Boolean(story))
+
+  const showToolbarStatus = useCallback((next: { ok: boolean; text: string }, autoClearMs?: number) => {
+    window.clearTimeout(statusTimer.current)
+    setImportStatus(next)
+    if (autoClearMs) {
+      statusTimer.current = window.setTimeout(() => setImportStatus(null), autoClearMs)
+    }
+  }, [])
+
+  useEffect(() => () => window.clearTimeout(statusTimer.current), [])
 
   const lintErrorCount = useMemo(
     () => (story ? story.diagnostics.filter((d) => d.severity === "error").length : 0),
@@ -768,11 +907,6 @@ export function StoryMapView(props: {
   return (
     <div className="view">
       <StoryToolbar stories={stories} storyRel={storyRel} onStory={onStory} story={story} onGoto={goto}>
-        {story && (
-          <span className="tb-meta">
-            {story.title} · {story.passages.length} passages
-          </span>
-        )}
         {story && displaySync.kind === "syncing" && (
           <span className="sync-pill is-syncing" data-sync-status="syncing" title="Exporting story JSON to game">
             ◌ Syncing…
@@ -784,7 +918,7 @@ export function StoryMapView(props: {
             data-sync-status="synced"
             title={`Exported ${displaySync.passageCount} passages to ${displaySync.outFile}`}
           >
-            ● Synced to game
+            ● Synced
           </span>
         )}
         {story && displaySync.kind === "blocked" && (
@@ -795,7 +929,7 @@ export function StoryMapView(props: {
             onClick={askAgentFixLint}
             title={`${displaySync.message}. Click to ask Agent to fix.`}
           >
-            ● Blocked ({displaySync.errorCount} lint error{displaySync.errorCount === 1 ? "" : "s"})
+            ● Blocked ({displaySync.errorCount})
           </button>
         )}
         {importStatus && (
@@ -803,21 +937,6 @@ export function StoryMapView(props: {
             {importStatus.text}
           </span>
         )}
-        <AddStoryButton
-          onCreated={(rel, proj) => {
-            setImportStatus({ ok: true, text: `Created ${rel}` })
-            if (onProjectUpdated) onProjectUpdated(proj, rel)
-            else onStory(rel)
-          }}
-        />
-        <ImportTwineButton
-          onImported={(rel, proj, note) => {
-            setImportStatus({ ok: true, text: note })
-            if (onProjectUpdated) onProjectUpdated(proj, rel)
-            else onStory(rel)
-          }}
-          onError={(msg) => setImportStatus({ ok: false, text: msg })}
-        />
         {story && (
           <AddPassage
             storyRel={storyRel}
@@ -866,11 +985,26 @@ export function StoryMapView(props: {
             onClick={() => setQaOpen((v) => !v)}
             title="Toggle Pacing, Monte Carlo Simulation, Table Read, and i18n export"
           >
-            Narrative QA
+            QA
           </button>
         )}
-        {story && <ExportButton storyRel={storyRel} />}
-        {hasCheckData && <CheckDataButton />}
+        <StoryMoreMenu
+          storyRel={storyRel}
+          hasStory={Boolean(story)}
+          hasCheckData={Boolean(hasCheckData)}
+          onCreated={(rel, proj) => {
+            showToolbarStatus({ ok: true, text: `Created ${rel}` }, 5_000)
+            if (onProjectUpdated) onProjectUpdated(proj, rel)
+            else onStory(rel)
+          }}
+          onImported={(rel, proj, note) => {
+            showToolbarStatus({ ok: true, text: note }, 5_000)
+            if (onProjectUpdated) onProjectUpdated(proj, rel)
+            else onStory(rel)
+          }}
+          onStatus={showToolbarStatus}
+          onError={(msg) => showToolbarStatus({ ok: false, text: msg })}
+        />
         <button className="btn btn-primary" disabled={!selected} title="Playtest from the selected passage" onClick={() => selected && playFromPassage(selected.name)}>
           ▶ Play
         </button>
