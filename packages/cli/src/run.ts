@@ -177,8 +177,20 @@ Storyboard (--board defaults to main):
   asset-job dismiss --job <id> [--reason "..."]
                                            throw the asset job away; the reason goes into .river/brief.md
   asset providers                          list registered AI image providers and their capabilities
-  asset generate [dir] --prompt "..." --out <rel> [--ref <rel>]... [--provider ...] [--model ...] [--aspect ...] [--size ...] [--background ...] [--format png|svg|webp|jpeg] [--category ...] [--palette "#hex,..."] [--outline "#hex"] [--font "..."] [--lighting ...] [--shadows ...] [--reflections ...] [--surface-conform] [--no-brief] [--overwrite]
+  asset generate [dir] --prompt "..." --out <rel> [--ref <rel>]... [--style-key <rel>|--no-style-key] [--cell-size N] [--snap-width N] [--snap-height N] [--snap-mode mode|center|average] [--upscale] [--provider ...] [--model ...] [--aspect ...] [--size ...] [--background ...] [--format png|svg|webp|jpeg] [--category ...] [--palette "#hex,..."] [--outline "#hex"] [--font "..."] [--lighting ...] [--shadows ...] [--reflections ...] [--surface-conform] [--no-brief] [--overwrite]
                                            generate one image asset directly into the project folder
+  asset snap [dir] --source <rel.png> --out <rel.png> [--cell-size N] [--snap-width N] [--snap-height N] [--palette "#hex,..."] [--snap-mode mode|center|average] [--upscale] [--overwrite] [--json]
+                                           snap an existing high-res PNG onto a crisp pixel-art grid and shared palette
+  asset normal-map [dir] --source <rel.png> [--out <rel.png>] [--hint "..."] [--overwrite] [--json]
+                                           generate a paired tangent-space normal map aligned to a sprite or map PNG
+  asset animate [dir] --source <base.png> (--frame "..."... | --frames-file <json>) --out <sheet.png> [--cols N] [--fps N] [--godot-tres <rel.tres>] [--with-normal] [--overwrite] [--json]
+                                           copy a finished sprite N times and paint every animation frame in one request
+  asset design-sheet [dir] --prompt "..." --out <sheet.png> [--views 4|8] [--ref <rel>]... [--overwrite] [--json]
+                                           generate an approved 4-view or 8-direction character turnaround sheet
+  asset pose-animate [dir] --design-sheet <rel.png> [--pose-guide <rel.png> | --pose-preset run|walk|idle|attack|cast --direction s|se|e|ne|n|nw|w|sw --frame-count N] --out <sheet.png> [--cols N] [--fps N] [--godot-tres <rel.tres>] [--with-normal] [--overwrite] [--json]
+                                           paint a character from a design sheet over a pose guide into an animated sprite sheet
+  asset paint-map [dir] --plan <plan.png> (--legend <json> | --legend-file <path>) --out <map.png> [--tile-width N] [--tile-height N] [--overlap N] [--tiles-dir <rel>] [--with-normal] [--godot-tres <rel.tres>] [--overwrite] [--json]
+                                           paint a seamless overhead map piece-by-piece over a color-coded plan with neighbor joins
   asset-studio list [dir] [--json]         list multi-turn Asset Studio sessions
   asset-studio show [dir] --session <id> [--turn <id>] [--json]
                                            show an Asset Studio session or turn (including SVG layers/texts)
@@ -190,9 +202,11 @@ Storyboard (--board defaults to main):
                                            export an Asset Studio turn into the game project's assets folder
   providers [--json]                       list registered LLM, image, and audio providers
   audio providers [--json]                 list registered audio providers
-  audio generate [dir] --prompt "..." --kind sfx|vo|music --out <rel> [--provider procedural-wav] [--duration 0.4] [--seed 1] [--voice <id>] [--overwrite] [--json]
-                                           generate an audio file (offline procedural WAV SFX or remote provider;
+  audio generate [dir] --prompt "..." --kind sfx|vo|music --out <rel> [--provider procedural-wav|gemini-spectrogram|elevenlabs] [--duration 0.4] [--seed 1] [--voice <id>] [--overwrite] [--json]
+                                           generate an audio file (offline procedural WAV, painted spectrogram SFX, or remote provider;
                                            also accepts positional "<prompt> [dir]" or "[dir] <prompt>")
+  audio spectrogram [dir] --source <rel.png> --out <rel.wav> [--duration 0.6] [--min-hz 80] [--max-hz 14000] [--bottom-quarter] [--seed 1] [--overwrite] [--json]
+                                           reconstruct a playable 16-bit PCM WAV from a painted spectrogram PNG
 
 --model takes any model id (default claude-sonnet-5-5; for example claude-opus-5-5 or claude-haiku-4-5).
 `
@@ -323,6 +337,38 @@ export async function run(argv: string[], io: RunIo = {}): Promise<number> {
         "include-addons": { type: "boolean" },
         scene: { type: "string" },
         steps: { type: "string" },
+        "style-key": { type: "string" },
+        "no-style-key": { type: "boolean" },
+        "cell-size": { type: "string" },
+        "snap-width": { type: "string" },
+        "snap-height": { type: "string" },
+        "snap-mode": { type: "string" },
+        upscale: { type: "boolean" },
+        source: { type: "string" },
+        hint: { type: "string" },
+        frame: { type: "string", multiple: true },
+        "frames-file": { type: "string" },
+        cols: { type: "string" },
+        fps: { type: "string" },
+        "godot-tres": { type: "string" },
+        "with-normal": { type: "boolean" },
+        "normal-out": { type: "string" },
+        views: { type: "string" },
+        "design-sheet": { type: "string" },
+        "pose-guide": { type: "string" },
+        "pose-preset": { type: "string" },
+        direction: { type: "string" },
+        "frame-count": { type: "string" },
+        plan: { type: "string" },
+        legend: { type: "string" },
+        "legend-file": { type: "string" },
+        "tile-width": { type: "string" },
+        "tile-height": { type: "string" },
+        overlap: { type: "string" },
+        "tiles-dir": { type: "string" },
+        "min-hz": { type: "string" },
+        "max-hz": { type: "string" },
+        "bottom-quarter": { type: "boolean" },
         help: { type: "boolean", short: "h" },
       },
     })
@@ -548,8 +594,8 @@ export async function run(argv: string[], io: RunIo = {}): Promise<number> {
         return await cmdAssetJob(sub, { ...values, root: root(dir) }, out, err)
       }
       case "asset": {
-        const [sub, dir] = upTo(rest, 2, "asset <providers|generate> [dir]")
-        return await cmdAsset(sub, { ...values, root: root(dir) }, out, err)
+        const [sub, dir] = upTo(rest, 2, "asset <providers|generate|snap|normal-map|animate|design-sheet|pose-animate|paint-map> [dir]")
+        return await cmdAsset(sub, { ...values, root: root(dir), cwd }, out, err)
       }
       case "asset-studio": {
         const [sub, dir] = upTo(rest, 2, "asset-studio <list|show|generate|edit-svg|save> [dir]")

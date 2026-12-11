@@ -11,6 +11,7 @@ import type {
   ImageBackground,
   ImageSizePreset,
 } from "../assets/assets"
+import type { PixelSnapSampleMode } from "../assets/pixel-snap"
 
 /** One deterministic shot: a scene, a setup script that freezes it, and how many frames to save. */
 export interface ShotDef {
@@ -62,6 +63,17 @@ export interface RiverManifest {
   imageGen?: ImageGenConfig
 }
 
+/** Default pixel-art grid snapping settings configured in river.json. */
+export interface ImagePixelSnapConfig {
+  cellSize?: number
+  targetWidth?: number
+  targetHeight?: number
+  sampleMode?: PixelSnapSampleMode
+  palette?: string[]
+  alphaThreshold?: number
+  upscaleToSource?: boolean
+}
+
 /** Defaults for AI image generation configured in river.json. */
 export interface ImageGenConfig {
   provider?: string
@@ -74,11 +86,15 @@ export interface ImageGenConfig {
   category?: AssetCategory
   count?: number
   stylePrompt?: string
+  /** Project-relative path to the canonical style-key reference painting sent with every request. */
+  styleKey?: string
   palette?: string[]
   outlineColor?: string
   fontFamily?: string
   typographyStyle?: string
   sceneEffects?: AssetSceneEffects
+  /** Optional pixel-art grid snapper applied automatically after PNG generation. */
+  pixelSnap?: ImagePixelSnapConfig
 }
 
 /** Limits on the copy a passage shows, so it fits the game's text box. */

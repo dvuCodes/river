@@ -38,6 +38,7 @@ import {
   normalizeHexColor,
   normalizeRel,
   occupiedRects,
+  pixelSnapPng,
   placeRow,
   readBrief,
   safePath,
@@ -57,6 +58,7 @@ import {
   type Job,
   type JobAssetRecord,
   type Mark,
+  type PixelSnapOptions,
   type Project,
 } from "@river/core"
 import {
@@ -117,6 +119,10 @@ export interface AssetJobSettings {
   svgLayers?: boolean
   colorFont?: AssetColorFontControl
   sceneEffects?: AssetSceneEffects
+  /** Override project-level imageGen.styleKey, or pass `false` to omit the style key on this request. */
+  styleKey?: string | false
+  /** Apply pixel-art grid snapping / palette quantization to generated PNGs (`false` disables project default). */
+  pixelSnap?: PixelSnapOptions | false
   targetDir?: string
 }
 
@@ -171,6 +177,8 @@ interface ResolvedAssetConfig {
   category?: AssetCategory
   colorFont?: AssetColorFontControl
   sceneEffects?: AssetSceneEffects
+  styleKey?: string
+  pixelSnap?: PixelSnapOptions
   targetDir: string
   maxReferences: number
 }
@@ -261,6 +269,15 @@ function resolveAssetConfig(project: Project, req: AssetJobSettings, parentSpec?
   }
   const colorFont = cleanColorFont(req.colorFont ?? parentSpec?.colorFont, cfg)
   const sceneEffects = cleanSceneEffects(req.sceneEffects ?? parentSpec?.sceneEffects, cfg)
+  const rawStyleKey = req.styleKey === false ? undefined : (req.styleKey ?? cfg?.styleKey)
+  const styleKey = rawStyleKey ? (normalizeRel(rawStyleKey) ?? (() => { throw new Error(`river: invalid styleKey path ${JSON.stringify(rawStyleKey)}`) })()) : undefined
+  const rawPixelSnap = req.pixelSnap === false ? undefined : (req.pixelSnap ?? cfg?.pixelSnap)
+  const pixelSnap = rawPixelSnap
+    ? {
+        ...rawPixelSnap,
+        ...(rawPixelSnap.palette ? {} : colorFont?.palette ? { palette: colorFont.palette } : {}),
+      }
+    : undefined
   const targetDir = assertAssetsDir(project, req.targetDir ?? parentSpec?.targetDir ?? cfg?.assetsDir ?? DEFAULT_ASSETS_DIR)
   return {
     provider,
@@ -274,6 +291,8 @@ function resolveAssetConfig(project: Project, req: AssetJobSettings, parentSpec?
     ...(category ? { category } : {}),
     ...(colorFont ? { colorFont } : {}),
     ...(sceneEffects ? { sceneEffects } : {}),
+    ...(styleKey ? { styleKey } : {}),
+    ...(pixelSnap ? { pixelSnap } : {}),
     targetDir,
     maxReferences: Math.min(info.capabilities.maxReferenceImages, 4),
   }
@@ -475,7 +494,12 @@ async function runAssetGeneration(
 
     const board = await loadBoard(root, job.board)
     const brief = await readBrief(root)
-    const context = await collectMarkContext(project, board, plan.mark, config.maxReferences, plan.initialRefs)
+    const styleKeyInit = config.styleKey
+      ? [{ relPath: config.styleKey, description: `Project style key (${config.styleKey}) — match this exact art style, palette mood, and rendering texture` }]
+      : []
+    const combinedInitialRefs = [...styleKeyInit, ...(plan.initialRefs ?? [])]
+    const context = await collectMarkContext(project, board, plan.mark, config.maxReferences, combinedInitialRefs)
+    const styleKeyRefIndex = config.styleKey && context.referencePaths[0] === config.styleKey ? 1 : undefined
     const variants = ASSET_VARIANTS.slice(0, config.count)
     const generateFn = deps.generate ?? ((req, a, opts) => generateImage(req, a, opts))
     const systemInstruction = assetSystemInstruction(config.background, { svgLayers: config.svgLayers, category: config.category })
@@ -486,6 +510,7 @@ async function runAssetGeneration(
       threadMessages: plan.mark.thread,
       anchoredContext: context.anchoredContext,
       references: context.referenceDescriptions,
+      ...(styleKeyRefIndex !== undefined ? { styleKeyRefIndex } : {}),
       background: config.background,
       category: config.category,
       format: config.format,
@@ -527,6 +552,7 @@ async function runAssetGeneration(
         threadMessages: plan.mark.thread,
         anchoredContext: context.anchoredContext,
         references: context.referenceDescriptions,
+        ...(styleKeyRefIndex !== undefined ? { styleKeyRefIndex } : {}),
         background: config.background,
         category: config.category,
         format: config.format,
@@ -559,18 +585,27 @@ async function runAssetGeneration(
           auth,
           { signal: combinedSignal },
         )
+        let outBytes = out.bytes
+        let outW = out.width
+        let outH = out.height
+        if (config.pixelSnap && out.mimeType === "image/png") {
+          const snapped = pixelSnapPng(outBytes, config.pixelSnap)
+          outBytes = snapped.bytes
+          outW = snapped.width
+          outH = snapped.height
+        }
         const file = jobAssetName(variant, out.mimeType)
-        await writeBytesAtomic(path.join(root, ".river", "jobs", job.id, file), out.bytes)
-        const caption = captionText(out.text ? captionFromPrompt(out.text, 120) : `${out.width}x${out.height} · ${out.model}`)
+        await writeBytesAtomic(path.join(root, ".river", "jobs", job.id, file), outBytes)
+        const caption = captionText(out.text ? captionFromPrompt(out.text, 120) : `${outW}x${outH} · ${out.model}`)
         completed++
         deps.onProgress?.({ completed, total: variants.length, variant, ok: true })
         return {
           variant,
           file,
           mimeType: out.mimeType,
-          width: out.width,
-          height: out.height,
-          sha256: sha256Hex(out.bytes),
+          width: outW,
+          height: outH,
+          sha256: sha256Hex(outBytes),
           ...(out.interactionId ? { interactionId: out.interactionId } : {}),
           caption,
           render: { ok: true },
@@ -943,16 +978,35 @@ export async function generateProjectAsset(req: DirectAssetRequest, deps: AssetJ
 
   const references: ImageReferenceInput[] = []
   const referenceDescriptions: AssetPromptReference[] = []
+  const attachedPaths: string[] = []
+  let styleKeyRefIndex: number | undefined
+
+  if (config.styleKey && references.length < config.maxReferences) {
+    const loadedKey = await readReferenceBytes(project, config.styleKey)
+    if (!loadedKey || loadedKey.mimeType === "image/svg+xml") {
+      throw new Error(`river: styleKey image ${config.styleKey} could not be read as PNG/JPEG/WebP (max 4 MB)`)
+    }
+    references.push({ bytes: loadedKey.bytes, mimeType: loadedKey.mimeType, label: `Style key (${config.styleKey})` })
+    styleKeyRefIndex = references.length
+    referenceDescriptions.push({
+      index: styleKeyRefIndex,
+      description: `Project style key (${config.styleKey}) — match this exact art style, palette mood, and rendering texture`,
+    })
+    attachedPaths.push(config.styleKey)
+  }
+
   for (const rawRef of req.references ?? []) {
     if (references.length >= config.maxReferences) break
     const refRel = normalizeRel(rawRef)
     if (!refRel) throw new Error(`river: invalid reference path ${JSON.stringify(rawRef)}: use a path relative to the project root`)
+    if (attachedPaths.includes(refRel)) continue
     const loaded = await readReferenceBytes(project, refRel)
     if (!loaded || loaded.mimeType === "image/svg+xml") {
       throw new Error(`river: reference image ${refRel} could not be read as PNG/JPEG/WebP (max 4 MB)`)
     }
     references.push({ bytes: loaded.bytes, mimeType: loaded.mimeType, label: refRel })
     referenceDescriptions.push({ index: references.length, description: refRel })
+    attachedPaths.push(refRel)
   }
 
   const brief = req.useBrief === false ? undefined : await readBrief(project.root)
@@ -964,6 +1018,7 @@ export async function generateProjectAsset(req: DirectAssetRequest, deps: AssetJ
     threadMessages: [{ by: "you", text: req.prompt }],
     anchoredContext: [],
     references: referenceDescriptions,
+    ...(styleKeyRefIndex !== undefined ? { styleKeyRefIndex } : {}),
     background: config.background,
     category: config.category,
     format: mimeToFormat(wantedMime),
@@ -992,16 +1047,26 @@ export async function generateProjectAsset(req: DirectAssetRequest, deps: AssetJ
     { signal: deps.signal },
   )
 
+  let finalBytes = out.bytes
+  let finalWidth = out.width
+  let finalHeight = out.height
+  if (config.pixelSnap && out.mimeType === "image/png") {
+    const snapped = pixelSnapPng(finalBytes, config.pixelSnap)
+    finalBytes = snapped.bytes
+    finalWidth = snapped.width
+    finalHeight = snapped.height
+  }
+
   const verifiedRel = assertAssetTargetPath(project, relOut, out.mimeType)
-  await writeProjectAssetsWithUndo(project, [{ relPath: verifiedRel, bytes: out.bytes }], req.overwrite === true)
+  await writeProjectAssetsWithUndo(project, [{ relPath: verifiedRel, bytes: finalBytes }], req.overwrite === true)
   return {
     file: verifiedRel,
-    width: out.width,
-    height: out.height,
+    width: finalWidth,
+    height: finalHeight,
     mimeType: out.mimeType,
     provider: out.provider,
     model: out.model,
     ...(out.interactionId ? { interactionId: out.interactionId } : {}),
-    sha256: sha256Hex(out.bytes),
+    sha256: sha256Hex(finalBytes),
   }
 }

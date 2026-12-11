@@ -23,6 +23,7 @@ import {
   normalizeHexColor,
   normalizeRel,
   parseSvgDocument,
+  pixelSnapPng,
   readBrief,
   safePath,
   sanitizeSvg,
@@ -34,6 +35,7 @@ import {
   type ImageBackground,
   type ImageMimeType,
   type ImageSizePreset,
+  type PixelSnapOptions,
   type Project,
   type SvgDocumentInfo,
 } from "@river/core"
@@ -208,7 +210,7 @@ function cleanColorFont(raw?: AssetColorFontControl, cfg?: Project["manifest"]["
   const palette = (raw?.palette ?? cfg?.palette)
     ?.map((c) => normalizeHexColor(c))
     .filter((c): c is string => Boolean(c))
-    .slice(0, 12)
+    .slice(0, 64)
   const outline = raw?.outlineColor ?? cfg?.outlineColor
   const outlineColor = outline ? normalizeHexColor(outline) : undefined
   const fontFamily = (raw?.fontFamily ?? cfg?.fontFamily)?.trim() || undefined
@@ -311,6 +313,23 @@ export async function generateStudioTurn(
   const references: ImageReferenceInput[] = []
   const refDescriptions: AssetPromptReference[] = []
   const recordedRefPaths: string[] = []
+  let styleKeyRefIndex: number | undefined
+
+  // Auto-prepend the canonical project style key (from request or river.json imageGen.styleKey) as Image 1.
+  const styleKeyRaw = req.styleKey === false ? undefined : (req.styleKey ?? cfg?.styleKey)
+  if (styleKeyRaw && references.length < maxRefs) {
+    const skRel = normalizeRel(styleKeyRaw)
+    if (!skRel) throw new Error(`river: invalid styleKey path ${JSON.stringify(styleKeyRaw)}`)
+    const loadedKey = await readRasterRef(safePath(project, skRel))
+    if (!loadedKey) throw new Error(`river: styleKey image ${skRel} could not be read as PNG/JPEG/WebP (max 4 MB)`)
+    references.push({ bytes: loadedKey.bytes, mimeType: loadedKey.mimeType, label: `Style key (${skRel})` })
+    styleKeyRefIndex = references.length
+    refDescriptions.push({
+      index: styleKeyRefIndex,
+      description: `Project style key (${skRel}) — match this exact art style, palette mood, and rendering texture`,
+    })
+    recordedRefPaths.push(skRel)
+  }
 
   // Attach parent turn's raster image automatically for visual consistency on multi-turn edits.
   if (session && parentTurn && references.length < maxRefs) {
@@ -329,6 +348,7 @@ export async function generateStudioTurn(
     if (references.length >= maxRefs) break
     const rel = normalizeRel(rawRef)
     if (!rel) throw new Error(`river: invalid reference path ${JSON.stringify(rawRef)}`)
+    if (recordedRefPaths.includes(rel)) continue
     const loaded = await readRasterRef(safePath(project, rel))
     if (!loaded) throw new Error(`river: reference image ${rel} could not be read as PNG/JPEG/WebP (max 4 MB)`)
     references.push({ bytes: loaded.bytes, mimeType: loaded.mimeType, label: rel })
@@ -361,6 +381,7 @@ export async function generateStudioTurn(
     threadMessages,
     anchoredContext,
     references: refDescriptions,
+    ...(styleKeyRefIndex !== undefined ? { styleKeyRefIndex } : {}),
     background,
     category,
     format,
@@ -403,16 +424,30 @@ export async function generateStudioTurn(
     }
   }
 
+  let finalBytes = out.bytes
+  let finalWidth = out.width
+  let finalHeight = out.height
+  const rawSnap: PixelSnapOptions | undefined = req.pixelSnap === false ? undefined : (req.pixelSnap ?? cfg?.pixelSnap)
+  if (rawSnap && out.mimeType === "image/png") {
+    const snapped = pixelSnapPng(finalBytes, {
+      ...rawSnap,
+      ...(rawSnap.palette ? {} : colorFont?.palette ? { palette: colorFont.palette } : {}),
+    })
+    finalBytes = snapped.bytes
+    finalWidth = snapped.width
+    finalHeight = snapped.height
+  }
+
   const nextIndex = session.turns.length + 1
   const turnId = `t_${nextIndex}_${Date.now().toString(36)}`
   const file = `turn_${nextIndex}${extForMime(out.mimeType)}`
-  await writeAtomic(studioTurnFilePath(root, session.id, file), out.bytes)
+  await writeAtomic(studioTurnFilePath(root, session.id, file), finalBytes)
 
   const hasAlpha =
     out.mimeType === "image/svg+xml"
       ? true
       : out.mimeType === "image/png"
-        ? isPngWithAlpha(out.bytes)
+        ? isPngWithAlpha(finalBytes)
         : out.mimeType === "image/webp" && background === "transparent"
 
   const turn: AssetStudioTurn = {
@@ -423,10 +458,10 @@ export async function generateStudioTurn(
     file,
     mimeType: out.mimeType,
     format: mimeToFormat(out.mimeType),
-    width: out.width,
-    height: out.height,
+    width: finalWidth,
+    height: finalHeight,
     hasAlpha,
-    sha256: sha256Hex(out.bytes),
+    sha256: sha256Hex(finalBytes),
     provider: out.provider,
     model: out.model,
     ...(out.interactionId ? { interactionId: out.interactionId } : {}),

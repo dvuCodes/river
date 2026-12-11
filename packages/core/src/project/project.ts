@@ -12,6 +12,7 @@ import {
   SCENE_REFLECTION_MODES,
   SCENE_SHADOW_MODES,
 } from "../assets/assets"
+import { PIXEL_SNAP_SAMPLE_MODES } from "../assets/pixel-snap"
 import type { Project, RiverManifest } from "./types"
 import { safePath } from "./safe-path"
 import type { Diagnostic, StateSchema, Story } from "../story/types"
@@ -49,6 +50,15 @@ const SceneEffectsSchema = z.object({
   surfaceConformance: z.boolean().optional(),
   atmosphere: z.string().max(200).optional(),
 })
+const PixelSnapSchema = z.object({
+  cellSize: z.number().positive().max(128).optional(),
+  targetWidth: z.number().int().positive().max(8192).optional(),
+  targetHeight: z.number().int().positive().max(8192).optional(),
+  sampleMode: z.enum(PIXEL_SNAP_SAMPLE_MODES).optional(),
+  palette: z.array(z.string().regex(HEX_COLOR_RE)).max(64).optional(),
+  alphaThreshold: z.number().int().min(0).max(255).optional(),
+  upscaleToSource: z.boolean().optional(),
+})
 const ImageGenSchema = z.object({
   provider: z.string().min(1).max(40).optional(),
   model: z.string().regex(IMAGE_MODEL_ID).optional(),
@@ -60,11 +70,13 @@ const ImageGenSchema = z.object({
   category: z.enum(ASSET_CATEGORIES).optional(),
   count: z.number().int().min(1).max(5).optional(),
   stylePrompt: z.string().max(4000).optional(),
-  palette: z.array(z.string().regex(HEX_COLOR_RE)).max(12).optional(),
+  styleKey: z.string().min(1).max(300).optional(),
+  palette: z.array(z.string().regex(HEX_COLOR_RE)).max(64).optional(),
   outlineColor: z.string().regex(HEX_COLOR_RE).optional(),
   fontFamily: z.string().max(100).optional(),
   typographyStyle: z.string().max(200).optional(),
   sceneEffects: SceneEffectsSchema.optional(),
+  pixelSnap: PixelSnapSchema.optional(),
 })
 
 const ManifestSchema = z.object({

@@ -66,7 +66,9 @@ export {
 } from "./probe"
 export { linesToRead, type LineToRead } from "./reading"
 export {
+  buildGodotCanvasTextureTres,
   buildGodotSpriteFramesTres,
+  type BuildGodotCanvasTextureOptions,
   type BuildGodotSpriteFramesOptions,
   type SpriteFramesAnimationSpec,
 } from "./sprite-frames"

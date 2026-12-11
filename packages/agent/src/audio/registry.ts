@@ -5,6 +5,7 @@ import path from "node:path"
 import { loadProject, normalizeRel, safePath } from "@river/core"
 import { elevenLabsAudioProvider } from "./elevenlabs"
 import { proceduralWavAudioProvider } from "./procedural"
+import { geminiSpectrogramAudioProvider } from "./spectrogram"
 import {
   AUDIO_KINDS,
   DEFAULT_AUDIO_PROVIDER,
@@ -21,6 +22,7 @@ import {
 const providers = new Map<string, AudioProvider>([
   [proceduralWavAudioProvider.id, proceduralWavAudioProvider],
   [elevenLabsAudioProvider.id, elevenLabsAudioProvider],
+  [geminiSpectrogramAudioProvider.id, geminiSpectrogramAudioProvider],
 ])
 
 function providerInfo(p: AudioProvider): AudioProviderInfo {

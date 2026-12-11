@@ -155,6 +155,35 @@ export {
   type StudioGenerateRequest,
   type StudioTurnExportResult,
 } from "./asset-studio"
+export {
+  buildNormalMapPrompt,
+  defaultNormalMapOutPath,
+  generateNormalMap,
+  type NormalMapRequest,
+  type NormalMapResult,
+} from "./normal-map"
+export {
+  generateCopyDescribeAnimation,
+  generateDesignSheet,
+  generatePoseGuidedAnimation,
+  type AnimationExportOptions,
+  type AnimationSheetResult,
+  type CopyDescribeAnimRequest,
+  type DesignSheetRequest,
+  type DesignSheetResult,
+  type PoseGuidedAnimRequest,
+} from "./animation-pipeline"
+export {
+  buildNeighborTileCanvas,
+  detectSurfacesInTile,
+  paintTiledMap,
+  type MapSurfaceLegend,
+  type PaintedTileInfo,
+  type TileMapPaintDeps,
+  type TileMapPaintRequest,
+  type TileMapPaintResult,
+  type TilePaintProgress,
+} from "./map-painter"
 export * from "./image/index"
 export * from "./audio/index"
 export * from "./providers/llm"

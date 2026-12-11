@@ -19,6 +19,8 @@ export interface AssetPromptContext {
   threadMessages: readonly { by: string; text: string }[]
   anchoredContext: readonly string[]
   references: readonly AssetPromptReference[]
+  /** 1-based index into `references` when Image 1 (or another slot) is the canonical project style key. */
+  styleKeyRefIndex?: number
   background: ImageBackground
   category?: AssetCategory
   format?: AssetOutputFormat
@@ -112,6 +114,11 @@ export function buildAssetPrompt(ctx: AssetPromptContext): string {
   if (ctx.references.length > 0) {
     sections.push(
       `Attached reference images:\n${ctx.references.map((r) => `- Image ${r.index}: ${r.description}`).join("\n")}`,
+    )
+  }
+  if (ctx.styleKeyRefIndex !== undefined) {
+    sections.push(
+      `Style key lock:\nMatch the exact visual identity, color mood, brushwork, line weight, and rendering texture of Image ${ctx.styleKeyRefIndex} (the project style key) without copying its subject composition.`,
     )
   }
 
