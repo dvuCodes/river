@@ -1,5 +1,6 @@
+import { randomBytes } from "node:crypto"
 import { existsSync } from "node:fs"
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
 import {
   applySvgEdits,
@@ -180,6 +181,8 @@ export interface AssetArgs {
   overwrite?: boolean | undefined
   json?: boolean | undefined
   cwd?: string | undefined
+  session?: string | undefined
+  turn?: string | undefined
   source?: string | undefined
   hint?: string | undefined
   frame?: string[] | undefined
@@ -1015,9 +1018,14 @@ export async function cmdAsset(sub: string | undefined, a: AssetArgs, out: Out, 
     }
     const res = pixelSnapPng(bytes, snapOpts)
     await mkdir(path.dirname(outAbs), { recursive: true })
-    const tmp = path.join(path.dirname(outAbs), `.${path.basename(outAbs)}.${process.pid}.${Date.now()}.tmp`)
+    const tmp = path.join(path.dirname(outAbs), `.${path.basename(outAbs)}.${randomBytes(6).toString("hex")}.tmp`)
     await writeFile(tmp, res.bytes)
-    await rename(tmp, outAbs)
+    try {
+      await rename(tmp, outAbs)
+    } catch (e) {
+      await rm(tmp, { force: true }).catch(() => {})
+      throw e
+    }
     if (a.json) {
       out.line(JSON.stringify({ file: outRel, width: res.width, height: res.height, gridWidth: res.gridWidth, gridHeight: res.gridHeight, paletteUsed: res.paletteUsed }, null, 2))
       return 0
@@ -1025,14 +1033,35 @@ export async function cmdAsset(sub: string | undefined, a: AssetArgs, out: Out, 
     out.line(`snapped ${outRel} (${res.width}x${res.height}, grid ${res.gridWidth}x${res.gridHeight}, ${res.paletteUsed.length} colors)`)
     return 0
   }
+  const parsePosInt = (flag: string, raw: string | undefined): number | string | undefined => {
+    if (raw === undefined) return undefined
+    const n = Number(raw)
+    if (!/^\d+$/.test(raw) || !Number.isSafeInteger(n) || n < 1) return `${flag} must be a positive integer`
+    return n
+  }
+  const parseNonNegInt = (flag: string, raw: string | undefined): number | string | undefined => {
+    if (raw === undefined) return undefined
+    const n = Number(raw)
+    if (!/^\d+$/.test(raw) || !Number.isSafeInteger(n) || n < 0) return `${flag} must be a non-negative integer`
+    return n
+  }
+  const parsePosNum = (flag: string, raw: string | undefined): number | string | undefined => {
+    if (raw === undefined) return undefined
+    const n = Number(raw)
+    if (!Number.isFinite(n) || n <= 0) return `${flag} must be a positive number`
+    return n
+  }
   if (sub === "normal-map") {
-    if (!a.source?.trim()) return usage("normal-map needs --source <relPath>")
+    if (!a.source?.trim() && !a.session?.trim()) return usage("normal-map needs --source <relPath> or --session <id>")
+    if (a.source?.trim() && a.session?.trim()) return usage("normal-map takes --source or --session, not both")
     const s = parseAssetOptions(a, agent)
     if (typeof s === "string") return usage(s)
     const root = (await loadProject(a.root)).root
     const res = await agent.generateNormalMap({
       workspaceRoot: root,
-      sourceFile: a.source.trim(),
+      ...(a.source?.trim() ? { sourceFile: a.source.trim() } : {}),
+      ...(a.session?.trim() ? { sessionId: a.session.trim() } : {}),
+      ...(a.turn?.trim() ? { turnId: a.turn.trim() } : {}),
       ...(a.out?.trim() ? { outFile: a.out.trim() } : {}),
       ...(a.hint?.trim() ? { hint: a.hint.trim() } : {}),
       ...(a.overwrite ? { overwrite: true } : {}),
@@ -1063,6 +1092,10 @@ export async function cmdAsset(sub: string | undefined, a: AssetArgs, out: Out, 
       frames = [...frames, ...parsed]
     }
     if (frames.length === 0) return usage('animate needs --frame "..." (repeatable) or --frames-file <json>')
+    const cols = parsePosInt("--cols", a.cols)
+    if (typeof cols === "string") return usage(cols)
+    const fps = parsePosNum("--fps", a.fps)
+    if (typeof fps === "string") return usage(fps)
     const s = parseAssetOptions(a, agent)
     if (typeof s === "string") return usage(s)
     const root = (await loadProject(a.root)).root
@@ -1072,8 +1105,8 @@ export async function cmdAsset(sub: string | undefined, a: AssetArgs, out: Out, 
       frames,
       ...(a.prompt?.trim() ? { description: a.prompt.trim() } : {}),
       outFile: a.out.trim(),
-      ...(a.cols ? { cols: Number(a.cols) } : {}),
-      ...(a.fps ? { fps: Number(a.fps) } : {}),
+      ...(cols !== undefined ? { cols } : {}),
+      ...(fps !== undefined ? { fps } : {}),
       ...(a["godot-tres"]?.trim() ? { godotSpriteFramesOut: a["godot-tres"].trim() } : {}),
       ...(a["with-normal"] ? { withNormalMap: true } : {}),
       ...(a["normal-out"]?.trim() ? { normalMapOut: a["normal-out"].trim() } : {}),
@@ -1120,6 +1153,12 @@ export async function cmdAsset(sub: string | undefined, a: AssetArgs, out: Out, 
     if (a.direction && !POSE_DIRECTIONS.includes(a.direction as PoseDirection)) {
       return usage(`--direction must be one of ${POSE_DIRECTIONS.join(", ")}`)
     }
+    const frameCount = parsePosInt("--frame-count", a["frame-count"])
+    if (typeof frameCount === "string") return usage(frameCount)
+    const cols = parsePosInt("--cols", a.cols)
+    if (typeof cols === "string") return usage(cols)
+    const fps = parsePosNum("--fps", a.fps)
+    if (typeof fps === "string") return usage(fps)
     const s = parseAssetOptions(a, agent)
     if (typeof s === "string") return usage(s)
     const root = (await loadProject(a.root)).root
@@ -1129,9 +1168,9 @@ export async function cmdAsset(sub: string | undefined, a: AssetArgs, out: Out, 
       ...(a["pose-guide"]?.trim() ? { poseGuideFile: a["pose-guide"].trim() } : {}),
       ...(a["pose-preset"] ? { posePreset: a["pose-preset"] as PosePreset } : {}),
       ...(a.direction ? { direction: a.direction as PoseDirection } : {}),
-      ...(a["frame-count"] ? { frameCount: Number(a["frame-count"]) } : {}),
-      ...(a.cols ? { cols: Number(a.cols) } : {}),
-      ...(a.fps ? { fps: Number(a.fps) } : {}),
+      ...(frameCount !== undefined ? { frameCount } : {}),
+      ...(cols !== undefined ? { cols } : {}),
+      ...(fps !== undefined ? { fps } : {}),
       ...(a.prompt?.trim() ? { prompt: a.prompt.trim() } : {}),
       ...(a["godot-tres"]?.trim() ? { godotSpriteFramesOut: a["godot-tres"].trim() } : {}),
       ...(a["with-normal"] ? { withNormalMap: true } : {}),
@@ -1162,6 +1201,12 @@ export async function cmdAsset(sub: string | undefined, a: AssetArgs, out: Out, 
     } catch (e) {
       return usage(`invalid legend JSON: ${(e as Error).message}`)
     }
+    const tileWidth = parsePosInt("--tile-width", a["tile-width"])
+    if (typeof tileWidth === "string") return usage(tileWidth)
+    const tileHeight = parsePosInt("--tile-height", a["tile-height"])
+    if (typeof tileHeight === "string") return usage(tileHeight)
+    const overlapPx = parseNonNegInt("--overlap", a.overlap)
+    if (typeof overlapPx === "string") return usage(overlapPx)
     const s = parseAssetOptions(a, agent)
     if (typeof s === "string") return usage(s)
     const root = (await loadProject(a.root)).root
@@ -1170,9 +1215,9 @@ export async function cmdAsset(sub: string | undefined, a: AssetArgs, out: Out, 
       planFile: a.plan.trim(),
       outFile: a.out.trim(),
       legend,
-      ...(a["tile-width"] ? { tileWidth: Number(a["tile-width"]) } : {}),
-      ...(a["tile-height"] ? { tileHeight: Number(a["tile-height"]) } : {}),
-      ...(a.overlap ? { overlapPx: Number(a.overlap) } : {}),
+      ...(tileWidth !== undefined ? { tileWidth } : {}),
+      ...(tileHeight !== undefined ? { tileHeight } : {}),
+      ...(overlapPx !== undefined ? { overlapPx } : {}),
       ...(a["tiles-dir"]?.trim() ? { saveTilesDir: a["tiles-dir"].trim() } : {}),
       ...(a.prompt?.trim() ? { prompt: a.prompt.trim() } : {}),
       ...(a["with-normal"] ? { withNormalMap: true } : {}),
@@ -1477,15 +1522,39 @@ export async function cmdAudio(sub: string | undefined, a: AudioArgs, out: Out, 
   if (sub === "spectrogram") {
     if (!a.source?.trim()) return usage("spectrogram needs --source <spectrogram.png>")
     if (!a.out?.trim()) return usage("spectrogram needs --out <sound.wav>")
+    let durationSec: number | undefined
+    if (a.duration !== undefined) {
+      const n = Number(a.duration)
+      if (!Number.isFinite(n) || n < 0.05 || n > 30) return usage("--duration must be a number between 0.05 and 30 seconds")
+      durationSec = n
+    }
+    let minFreqHz: number | undefined
+    if (a["min-hz"] !== undefined) {
+      const n = Number(a["min-hz"])
+      if (!Number.isFinite(n) || n < 20) return usage("--min-hz must be a finite number >= 20")
+      minFreqHz = n
+    }
+    let maxFreqHz: number | undefined
+    if (a["max-hz"] !== undefined) {
+      const n = Number(a["max-hz"])
+      if (!Number.isFinite(n) || n < 20) return usage("--max-hz must be a finite number >= 20")
+      maxFreqHz = n
+    }
+    let seed: number | undefined
+    if (a.seed !== undefined) {
+      const n = Number(a.seed)
+      if (!/^-?\d+$/.test(a.seed) || !Number.isSafeInteger(n)) return usage("--seed must be an integer")
+      seed = n
+    }
     const root = (await loadProject(a.root)).root
     const res = await agent.convertProjectSpectrogramToWav({
       workspaceRoot: root,
       spectrogramFile: a.source.trim(),
       outFile: a.out.trim(),
-      ...(a.duration ? { durationSec: Number(a.duration) } : {}),
-      ...(a["min-hz"] ? { minFreqHz: Number(a["min-hz"]) } : {}),
-      ...(a["max-hz"] ? { maxFreqHz: Number(a["max-hz"]) } : {}),
-      ...(a.seed ? { seed: Number(a.seed) } : {}),
+      ...(durationSec !== undefined ? { durationSec } : {}),
+      ...(minFreqHz !== undefined ? { minFreqHz } : {}),
+      ...(maxFreqHz !== undefined ? { maxFreqHz } : {}),
+      ...(seed !== undefined ? { seed } : {}),
       ...(a["bottom-quarter"] ? { bottomQuarterOnly: true } : {}),
       ...(a.overwrite ? { overwrite: true } : {}),
     })

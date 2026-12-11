@@ -202,7 +202,7 @@ function cleanColorFont(raw?: AssetColorFontControl, cfg?: Project["manifest"]["
   const palette = rawPalette
     ?.map((c) => normalizeHexColor(c))
     .filter((c): c is string => Boolean(c))
-    .slice(0, 12)
+    .slice(0, 64)
   const rawOutline = raw?.outlineColor ?? cfg?.outlineColor
   const outlineColor = rawOutline ? normalizeHexColor(rawOutline) : undefined
   const fontFamily = (raw?.fontFamily ?? cfg?.fontFamily)?.trim() || undefined
@@ -494,6 +494,12 @@ async function runAssetGeneration(
 
     const board = await loadBoard(root, job.board)
     const brief = await readBrief(root)
+    if (config.styleKey) {
+      const loadedKey = await readReferenceBytes(project, config.styleKey)
+      if (!loadedKey || loadedKey.mimeType === "image/svg+xml") {
+        throw new Error(`river: styleKey image ${config.styleKey} could not be read as PNG/JPEG/WebP (max 4 MB)`)
+      }
+    }
     const styleKeyInit = config.styleKey
       ? [{ relPath: config.styleKey, description: `Project style key (${config.styleKey}) — match this exact art style, palette mood, and rendering texture` }]
       : []

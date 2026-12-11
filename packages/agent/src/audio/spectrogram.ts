@@ -4,8 +4,7 @@
  * then reconstructs 16-bit PCM WAV audio in pure TypeScript using radix-2 FFT/IFFT
  * and Griffin-Lim phase reconstruction with zero external audio dependencies.
  */
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
-import path from "node:path"
+import { readFile } from "node:fs/promises"
 import {
   DEFAULT_IMAGE_MODEL,
   DEFAULT_IMAGE_PROVIDER,
@@ -14,11 +13,11 @@ import {
   decodePng,
   loadProject,
   mulberry32,
-  normalizeRel,
   safePath,
   type RgbaImage,
 } from "@river/core"
 import { generateImage, resolveImageApiKey, type ImageGenerateInput, type ImageGenerateOutput, type ImageProviderAuth } from "../image/index"
+import { assertSafeProjectFile, fileExists, writeFileAtomic } from "../pipeline-utils"
 import { encodeWavPcm16, PROCEDURAL_SAMPLE_RATE } from "./procedural"
 import type { AudioGenerateOptions, AudioGenerateRequest, AudioGenerateResult, AudioProvider, AudioProviderAuth } from "./types"
 
@@ -153,21 +152,38 @@ function sampleSpectrogramIntensity(img: RgbaImage, fx: number, fy: number): num
   return top + (bot - top) * ty
 }
 
+function requireFiniteInRange(value: number, min: number, max: number, name: string): number {
+  if (!Number.isFinite(value) || value < min || value > max) {
+    throw new Error(`river: spectrogram ${name} must be a finite number in [${min}, ${max}] (got ${String(value)})`)
+  }
+  return value
+}
+
 /** Reconstruct mono PCM float samples in `[-1, 1]` from a painted spectrogram RGBA image via Griffin-Lim. */
 export function spectrogramRgbaToSamples(rawImg: RgbaImage, opts: SpectrogramDecodeOptions = {}): Float32Array {
-  const durationSec = Math.max(0.05, Math.min(30, opts.durationSec ?? 0.6))
-  const sampleRate = Math.max(8_000, Math.min(96_000, Math.round(opts.sampleRate ?? PROCEDURAL_SAMPLE_RATE)))
-  const minFreqHz = Math.max(20, opts.minFreqHz ?? DEFAULT_SPECTROGRAM_MIN_HZ)
-  const maxFreqHz = Math.min(sampleRate * 0.49, Math.max(minFreqHz + 100, opts.maxFreqHz ?? DEFAULT_SPECTROGRAM_MAX_HZ))
+  const durationSec = requireFiniteInRange(opts.durationSec ?? 0.6, 0.05, 30, "durationSec")
+  const sampleRate = Math.round(requireFiniteInRange(opts.sampleRate ?? PROCEDURAL_SAMPLE_RATE, 8_000, 96_000, "sampleRate"))
+  const minFreqHz = requireFiniteInRange(opts.minFreqHz ?? DEFAULT_SPECTROGRAM_MIN_HZ, 20, sampleRate * 0.48, "minFreqHz")
+  const nyquistCap = sampleRate * 0.49
+  const rawMaxFreq = opts.maxFreqHz !== undefined
+    ? requireFiniteInRange(opts.maxFreqHz, 20, 48_000, "maxFreqHz")
+    : Math.min(DEFAULT_SPECTROGRAM_MAX_HZ, nyquistCap)
+  const maxFreqHz = Math.min(rawMaxFreq, nyquistCap)
+  if (maxFreqHz <= minFreqHz) {
+    throw new Error(`river: spectrogram maxFreqHz (${rawMaxFreq}) must exceed minFreqHz (${minFreqHz})`)
+  }
   const scale = opts.scale ?? "log"
   const fftSize = opts.fftSize ?? DEFAULT_SPECTROGRAM_FFT_SIZE
-  if (fftSize < 128 || (fftSize & (fftSize - 1)) !== 0) {
+  if (!Number.isInteger(fftSize) || fftSize < 128 || (fftSize & (fftSize - 1)) !== 0) {
     throw new Error(`river: spectrogram fftSize must be a power of 2 >= 128 (got ${String(fftSize)})`)
   }
   const hopSize = fftSize >>> 2
-  const iters = Math.max(1, Math.min(80, Math.round(opts.griffinLimIters ?? 20)))
-  const noiseFloor = Math.max(0, Math.min(0.9, opts.noiseFloor ?? 0.04))
-  const gamma = Math.max(0.5, Math.min(4, opts.gamma ?? 2.0))
+  const iters = Math.round(requireFiniteInRange(opts.griffinLimIters ?? 20, 1, 80, "griffinLimIters"))
+  const noiseFloor = requireFiniteInRange(opts.noiseFloor ?? 0.04, 0, 0.9, "noiseFloor")
+  const gamma = requireFiniteInRange(opts.gamma ?? 2.0, 0.5, 4, "gamma")
+  if (opts.seed !== undefined && !Number.isFinite(opts.seed)) {
+    throw new Error(`river: spectrogram seed must be a finite number (got ${String(opts.seed)})`)
+  }
 
   let img = rawImg
   if (opts.cropRegion) {
@@ -296,8 +312,8 @@ export function spectrogramRgbaToSamples(rawImg: RgbaImage, opts: SpectrogramDec
 
 /** Decode a painted spectrogram PNG directly into a 16-bit mono PCM WAV buffer. */
 export function spectrogramPngToWav(pngBytes: Uint8Array, opts: SpectrogramDecodeOptions = {}): SpectrogramWavResult {
-  const sampleRate = Math.max(8_000, Math.min(96_000, Math.round(opts.sampleRate ?? PROCEDURAL_SAMPLE_RATE)))
-  const durationSec = Math.max(0.05, Math.min(30, opts.durationSec ?? 0.6))
+  const sampleRate = Math.round(requireFiniteInRange(opts.sampleRate ?? PROCEDURAL_SAMPLE_RATE, 8_000, 96_000, "sampleRate"))
+  const durationSec = requireFiniteInRange(opts.durationSec ?? 0.6, 0.05, 30, "durationSec")
   const img = decodePng(pngBytes)
   const samples = spectrogramRgbaToSamples(img, { ...opts, sampleRate, durationSec })
   const wavBytes = encodeWavPcm16(samples, sampleRate)
@@ -437,12 +453,12 @@ export async function convertProjectSpectrogramToWav(
 ): Promise<ConvertSpectrogramFileResult> {
   const project = await loadProject(req.workspaceRoot)
   const srcRel = assertAssetTargetPath(project, req.spectrogramFile, "image/png")
-  const outRel = normalizeRel(req.outFile)
-  if (!outRel || !outRel.toLowerCase().endsWith(".wav")) {
-    throw new Error(`river: invalid WAV output path ${JSON.stringify(req.outFile)}`)
-  }
+  const outRel = assertSafeProjectFile(project, req.outFile, [".wav"], "WAV output path")
   const srcAbs = safePath(project, srcRel)
   const outAbs = safePath(project, outRel)
+  if (!req.overwrite && (await fileExists(outAbs))) {
+    throw new Error(`river: ${outRel} already exists; pass --overwrite or overwrite: true to replace it`)
+  }
   const pngBytes = await readFile(srcAbs).catch(() => {
     throw new Error(`river: spectrogram PNG ${srcRel} could not be read`)
   })
@@ -453,10 +469,7 @@ export async function convertProjectSpectrogramToWav(
     ...(cropRegion ? { cropRegion } : {}),
   })
 
-  await mkdir(path.dirname(outAbs), { recursive: true })
-  const tmp = path.join(path.dirname(outAbs), `.${path.basename(outAbs)}.${process.pid}.${Date.now()}.tmp`)
-  await writeFile(tmp, res.wavBytes)
-  await rename(tmp, outAbs)
+  await writeFileAtomic(outAbs, res.wavBytes)
 
   return {
     file: outRel,

@@ -26,6 +26,9 @@ export function normalizeNormalMapRgba(
   }
   const flipY = opts.flipY === true
   const alphaThreshold = opts.alphaThreshold ?? 0
+  if (!Number.isFinite(alphaThreshold) || alphaThreshold < 0 || alphaThreshold > 255) {
+    throw new Error(`river: normal map alphaThreshold must be 0..255 (got ${String(alphaThreshold)})`)
+  }
 
   // Match albedo dimensions via nearest-neighbor when an albedo reference is provided.
   const alignedNormal =

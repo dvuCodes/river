@@ -339,6 +339,33 @@ describe("Step 4: spectrogram-to-audio Griffin-Lim synth & provider", () => {
     })
     expect(conv.file).toBe("audio/bolt.wav")
     expect(conv.bytes).toBeGreaterThan(1000)
+
+    // Overwrite protection & safe path checks
+    await expect(
+      convertProjectSpectrogramToWav({
+        workspaceRoot: root,
+        spectrogramFile: "art/bolt_sheet.png",
+        outFile: "audio/bolt.wav",
+        durationSec: 0.3,
+        sampleRate: 22050,
+      }),
+    ).rejects.toThrow(/already exists/)
+    await expect(
+      convertProjectSpectrogramToWav({
+        workspaceRoot: root,
+        spectrogramFile: "art/bolt_sheet.png",
+        outFile: "audio/NUL.wav",
+        durationSec: 0.3,
+      }),
+    ).rejects.toThrow(/reserved/)
+    await expect(
+      convertProjectSpectrogramToWav({
+        workspaceRoot: root,
+        spectrogramFile: "art/bolt_sheet.png",
+        outFile: "audio/nan.wav",
+        durationSec: Number.NaN,
+      }),
+    ).rejects.toThrow(/durationSec/)
   })
 })
 
@@ -463,5 +490,61 @@ describe("Step 5: neighbor-aware tiled map painter", () => {
     expect(tres).toContain('normal_texture = ExtResource("2_normal")')
     const tilesManifest = JSON.parse(await readFile(path.join(root, "art", "arena_tiles", "tiles.json"), "utf8"))
     expect(tilesManifest.tiles).toHaveLength(4)
+
+    // Pre-flight validation fails BEFORE calling generate when godotCanvasTextureOut lacks withNormalMap
+    let wastedCalls = 0
+    await expect(
+      paintTiledMap(
+        {
+          workspaceRoot: root,
+          planFile: "art/arena_plan.png",
+          outFile: "art/arena_map2.png",
+          legend: { "#2d6a4f": "jungle" },
+          godotCanvasTextureOut: "art/arena_map2.tres",
+        },
+        {
+          generate: async () => {
+            wastedCalls++
+            throw new Error("should not run")
+          },
+        },
+      ),
+    ).rejects.toThrow(/withNormalMap/)
+    expect(wastedCalls).toBe(0)
+
+    // Downscaling pixelSnap keeps tiles.json & saved tile PNG coordinates consistent with finalMaster
+    const downRes = await paintTiledMap(
+      {
+        workspaceRoot: root,
+        planFile: "art/arena_plan.png",
+        outFile: "art/arena_small.png",
+        legend: { "#2d6a4f": "jungle", "#6c757d": "stone", "#3a86ff": "river" },
+        tileWidth: 20,
+        tileHeight: 10,
+        overlapPx: 2,
+        pixelSnap: { cellSize: 2, upscaleToSource: false },
+        saveTilesDir: "art/arena_small_tiles",
+      },
+      {
+        generate: async (req) => {
+          const canvas = decodePng(req.references![1]!.bytes)
+          return {
+            bytes: solidPng(canvas.width, canvas.height, [40, 120, 80, 255]),
+            mimeType: "image/png",
+            width: canvas.width,
+            height: canvas.height,
+            provider: "gemini",
+            model: "gemini-nano-banana-3",
+          }
+        },
+      },
+    )
+    expect(downRes.width).toBe(20)
+    expect(downRes.height).toBe(10)
+    expect(downRes.tileWidth).toBe(10)
+    expect(downRes.tileHeight).toBe(5)
+    const smallTile = decodePng(await readFile(path.join(root, "art", "arena_small_tiles", "tile_r00_c00.png")))
+    expect(smallTile.width).toBe(10)
+    expect(smallTile.height).toBe(5)
   })
 })

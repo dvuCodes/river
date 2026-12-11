@@ -53,6 +53,23 @@ function paethPredictor(a: number, b: number, c: number): number {
   return c
 }
 
+const MAX_DECODE_PIXELS = 64_000_000
+
+function isValidColorTypeBitDepth(colorType: number, bitDepth: number): boolean {
+  switch (colorType) {
+    case 0:
+      return bitDepth === 1 || bitDepth === 2 || bitDepth === 4 || bitDepth === 8 || bitDepth === 16
+    case 2:
+    case 4:
+    case 6:
+      return bitDepth === 8 || bitDepth === 16
+    case 3:
+      return bitDepth === 1 || bitDepth === 2 || bitDepth === 4 || bitDepth === 8
+    default:
+      return false
+  }
+}
+
 function samplesPerPixel(colorType: number): number {
   switch (colorType) {
     case 0:
@@ -180,9 +197,14 @@ function writeRgbaPixel(
       const g = scaleSubByte(raw, bitDepth)
       let a = 255
       if (trns && trns.length >= 2) {
-        const tVal = (trns[0]! << 8) | trns[1]!
-        const cmp = bitDepth === 16 ? raw : raw
-        if (cmp === (bitDepth === 16 ? trns[0]! : tVal)) a = 0
+        if (bitDepth === 16) {
+          const sample16 = (line[px * 2]! << 8) | line[px * 2 + 1]!
+          const tVal = (trns[0]! << 8) | trns[1]!
+          if (sample16 === tVal) a = 0
+        } else {
+          const tVal = (trns[0]! << 8) | trns[1]!
+          if (raw === tVal) a = 0
+        }
       }
       dst[dstOff] = g
       dst[dstOff + 1] = g
@@ -248,11 +270,14 @@ export function decodePng(bytes: Uint8Array): RgbaImage {
       const filterMethod = chunk[11]!
       interlace = chunk[12]!
       if (width === 0 || height === 0) throw new Error("river: PNG has zero dimensions")
+      if (width * height > MAX_DECODE_PIXELS) {
+        throw new Error(`river: PNG dimensions ${width}x${height} exceed maximum supported ${MAX_DECODE_PIXELS} pixels`)
+      }
       if (compression !== 0 || filterMethod !== 0) {
         throw new Error(`river: unsupported PNG compression/filter (${compression}/${filterMethod})`)
       }
-      if (![1, 2, 4, 8, 16].includes(bitDepth)) {
-        throw new Error(`river: unsupported PNG bit depth ${bitDepth}`)
+      if (!isValidColorTypeBitDepth(colorType, bitDepth)) {
+        throw new Error(`river: unsupported PNG colorType/bitDepth (${colorType}/${bitDepth})`)
       }
       if (interlace !== 0 && interlace !== 1) {
         throw new Error(`river: unsupported PNG interlace method ${interlace}`)
@@ -284,9 +309,16 @@ export function decodePng(bytes: Uint8Array): RgbaImage {
     cOff += c.length
   }
 
-  const inflated = new Uint8Array(inflateSync(compressed))
   const channels = samplesPerPixel(colorType)
   const bpp = Math.max(1, Math.ceil((channels * bitDepth) / 8))
+  // Bound inflated buffer size (with generous headroom for Adam7 pass filter bytes) to prevent zip-bomb OOMs.
+  const maxInflatedBytes = Math.ceil((width * channels * bitDepth) / 8) * height + height * 8 + 1024
+  let inflated: Uint8Array
+  try {
+    inflated = new Uint8Array(inflateSync(compressed, { maxOutputLength: maxInflatedBytes }))
+  } catch (err) {
+    throw new Error(`river: failed to decompress PNG IDAT data: ${(err as Error).message}`)
+  }
   const out = new Uint8Array(width * height * 4)
 
   if (interlace === 0) {

@@ -4,14 +4,10 @@
  * neighbor strips directly onto each tile's plan canvas before editing with Nano Banana 3,
  * so slabs, paths, foliage, and cracks run seamlessly across every tile join.
  */
-import { createHash } from "node:crypto"
-import { access, mkdir, readFile, rename, writeFile } from "node:fs/promises"
-import path from "node:path"
+import { readFile } from "node:fs/promises"
 import { buildGodotCanvasTextureTres } from "@river/adapter-godot"
 import {
-  DEFAULT_IMAGE_PROVIDER,
   IMAGE_ASPECT_RATIOS,
-  IMAGE_SIZES,
   assertAssetTargetPath,
   assertAssetsDir,
   blitRgba,
@@ -19,23 +15,26 @@ import {
   cropRgba,
   decodePng,
   encodePng,
-  imageSizeFromBytes,
-  loadProject,
   normalizeHexColor,
   normalizeRel,
   parseHexRgb,
   pixelSnapRgba,
   safePath,
   scaleNearestRgba,
-  type ImageAspectRatio,
-  type ImageSizePreset,
-  type PixelSnapOptions,
   type RgbaImage,
 } from "@river/core"
-import type { AssetJobDeps, AssetJobSettings } from "./asset-jobs"
-import { assetSystemInstruction, generateImage, getImageProvider, resolveImageApiKey, type ImageProviderAuth, type ImageReferenceInput } from "./image/index"
+import type { AssetJobDeps } from "./asset-jobs"
+import { assetSystemInstruction, generateImage, type ImageReferenceInput } from "./image/index"
 import { defaultNormalMapOutPath, generateNormalMap } from "./normal-map"
-import { isValidModel } from "./types"
+import {
+  assertSafeProjectFile,
+  fileExists,
+  inferAspectRatio,
+  resolveImagePipelineSetup,
+  sha256Hex,
+  writeFileAtomic,
+  type PipelineImageBaseSettings,
+} from "./pipeline-utils"
 
 /** Maps flat layout-plan HEX colors (e.g. `"#2d6a4f"`) to natural-language surface descriptions. */
 export type MapSurfaceLegend = Record<string, string>
@@ -51,8 +50,7 @@ export interface TilePaintProgress {
   height: number
 }
 
-export interface TileMapPaintRequest
-  extends Pick<AssetJobSettings, "provider" | "model" | "apiKey" | "baseUrl" | "apiMode" | "size" | "styleKey" | "pixelSnap" | "colorFont"> {
+export interface TileMapPaintRequest extends PipelineImageBaseSettings {
   workspaceRoot: string
   /** Project-relative path to the flat color-coded layout plan PNG. */
   planFile: string
@@ -115,44 +113,6 @@ export interface TileMapPaintDeps extends AssetJobDeps {
   onTileProgress?: (progress: TilePaintProgress) => void
 }
 
-const exists = (abs: string) =>
-  access(abs).then(
-    () => true,
-    () => false,
-  )
-
-const sha256Hex = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
-
-async function writeAtomic(file: string, content: Uint8Array | string): Promise<void> {
-  await mkdir(path.dirname(file), { recursive: true })
-  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${Date.now()}.tmp`)
-  await writeFile(tmp, content)
-  await rename(tmp, file)
-}
-
-function inferAspectRatio(width: number, height: number): ImageAspectRatio {
-  const ratio = width / Math.max(1, height)
-  const candidates: { ar: ImageAspectRatio; val: number }[] = [
-    { ar: "1:1", val: 1 },
-    { ar: "16:9", val: 16 / 9 },
-    { ar: "9:16", val: 9 / 16 },
-    { ar: "4:3", val: 4 / 3 },
-    { ar: "3:4", val: 3 / 4 },
-    { ar: "3:2", val: 3 / 2 },
-    { ar: "2:3", val: 2 / 3 },
-  ]
-  let best = candidates[0]!
-  let bestDiff = Number.POSITIVE_INFINITY
-  for (const c of candidates) {
-    const diff = Math.abs(Math.log(ratio / c.val))
-    if (diff < bestDiff) {
-      bestDiff = diff
-      best = c
-    }
-  }
-  return best.ar
-}
-
 interface NormalizedLegendEntry {
   hex: string
   rgb: [number, number, number]
@@ -163,8 +123,11 @@ function normalizeLegend(legend: MapSurfaceLegend): NormalizedLegendEntry[] {
   const entries: NormalizedLegendEntry[] = []
   for (const [rawHex, rawLabel] of Object.entries(legend)) {
     const hex = normalizeHexColor(rawHex)
-    const label = rawLabel.trim()
     if (!hex) throw new Error(`river: invalid HEX color ${JSON.stringify(rawHex)} in map legend`)
+    if (typeof rawLabel !== "string") {
+      throw new Error(`river: map legend description for ${hex} must be a string`)
+    }
+    const label = rawLabel.trim()
     if (!label) continue
     entries.push({ hex, rgb: parseHexRgb(hex), label })
   }
@@ -232,16 +195,44 @@ export function buildNeighborTileCanvas(opts: {
 
 /** Paint a large overhead game map piece-by-piece over a flat layout plan with seamless neighbor joins. */
 export async function paintTiledMap(req: TileMapPaintRequest, deps: TileMapPaintDeps = {}): Promise<TileMapPaintResult> {
-  const project = await loadProject(req.workspaceRoot)
-  const cfg = project.manifest.imageGen
   const legendEntries = normalizeLegend(req.legend)
+  const setup = await resolveImagePipelineSetup({ ...req, defaultSize: "1K" }, deps)
+  const { project, cfg } = setup
 
   const planRel = normalizeRel(req.planFile)
   if (!planRel) throw new Error(`river: invalid planFile path ${JSON.stringify(req.planFile)}`)
+
+  // Pre-flight validate every output target BEFORE making any API calls.
   const outRel = assertAssetTargetPath(project, req.outFile, "image/png")
   const outAbs = safePath(project, outRel)
-  if (!req.overwrite && (await exists(outAbs))) {
+  if (!req.overwrite && (await fileExists(outAbs))) {
     throw new Error(`river: ${outRel} already exists; pass overwrite: true to replace it`)
+  }
+  if (req.godotCanvasTextureOut && !req.withNormalMap) {
+    throw new Error("river: godotCanvasTextureOut requires withNormalMap: true")
+  }
+  let normalOutRel: string | undefined
+  if (req.withNormalMap) {
+    normalOutRel = assertAssetTargetPath(project, req.normalMapOut ?? defaultNormalMapOutPath(outRel), "image/png")
+    if (!req.overwrite && (await fileExists(safePath(project, normalOutRel)))) {
+      throw new Error(`river: ${normalOutRel} already exists; pass overwrite: true to replace it`)
+    }
+  }
+  let tresRel: string | undefined
+  let tresAbs: string | undefined
+  if (req.godotCanvasTextureOut) {
+    tresRel = assertSafeProjectFile(project, req.godotCanvasTextureOut, [".tres"], "Godot CanvasTexture .tres path")
+    tresAbs = safePath(project, tresRel)
+    if (!req.overwrite && (await fileExists(tresAbs))) {
+      throw new Error(`river: ${tresRel} already exists; pass overwrite: true to replace it`)
+    }
+  }
+  let tilesDirRel: string | undefined
+  if (req.saveTilesDir) {
+    tilesDirRel = assertAssetsDir(project, req.saveTilesDir)
+    if (!req.overwrite && (await fileExists(safePath(project, `${tilesDirRel}/tiles.json`)))) {
+      throw new Error(`river: ${tilesDirRel}/tiles.json already exists; pass overwrite: true to replace it`)
+    }
   }
 
   const planBytes = await readFile(safePath(project, planRel)).catch(() => {
@@ -252,56 +243,14 @@ export async function paintTiledMap(req: TileMapPaintRequest, deps: TileMapPaint
   const tileWidth = req.tileWidth ?? Math.min(480, planImg.width)
   const tileHeight = req.tileHeight ?? Math.min(270, planImg.height)
   if (!Number.isInteger(tileWidth) || tileWidth <= 0 || !Number.isInteger(tileHeight) || tileHeight <= 0) {
-    throw new Error(`river: tile dimensions must be positive integers (got ${tileWidth}x${tileHeight})`)
+    throw new Error(`river: tile dimensions must be positive integers (got ${String(tileWidth)}x${String(tileHeight)})`)
   }
   const maxOverlap = Math.floor(Math.min(tileWidth, tileHeight) / 3)
-  const overlapPx = Math.max(0, Math.min(maxOverlap, Math.round(req.overlapPx ?? Math.min(64, maxOverlap))))
-
-  const provider = (req.provider ?? cfg?.provider ?? DEFAULT_IMAGE_PROVIDER).trim().toLowerCase()
-  const info = getImageProvider(provider)
-  const model = (req.model ?? cfg?.model ?? info.defaultModel).trim()
-  if (!isValidModel(model)) throw new Error(`river: invalid image model id ${JSON.stringify(model)}`)
-  const size: ImageSizePreset = req.size ?? cfg?.size ?? "1K"
-  if (!IMAGE_SIZES.includes(size)) throw new Error(`river: unsupported image size ${JSON.stringify(size)}`)
-
-  const resolvedKey = resolveImageApiKey(provider, req.apiKey, deps.env)
-  if (!deps.generate && !resolvedKey.apiKey) {
-    throw new Error(`river: no API key configured for ${provider}. Set ${info.envKeys.join(" or ")} or configure it in Settings.`)
+  const rawOverlap = req.overlapPx ?? Math.min(64, maxOverlap)
+  if (!Number.isFinite(rawOverlap) || rawOverlap < 0) {
+    throw new Error(`river: overlapPx must be a non-negative finite number (got ${String(req.overlapPx)})`)
   }
-  const auth: ImageProviderAuth = {
-    ...(resolvedKey.apiKey ? { apiKey: resolvedKey.apiKey } : {}),
-    ...(req.baseUrl ? { baseUrl: req.baseUrl } : {}),
-    ...(req.apiMode ? { apiMode: req.apiMode } : {}),
-  }
-
-  const palette = (req.colorFont?.palette ?? cfg?.palette)
-    ?.map((c) => normalizeHexColor(c))
-    .filter((c): c is string => Boolean(c))
-    .slice(0, 64)
-  const rawSnap = req.pixelSnap === false ? undefined : (req.pixelSnap ?? cfg?.pixelSnap)
-  const pixelSnap: PixelSnapOptions | undefined = rawSnap
-    ? { ...rawSnap, ...(rawSnap.palette ? {} : palette?.length ? { palette } : {}) }
-    : undefined
-
-  let styleKeyRef: { relPath: string; bytes: Uint8Array; mimeType: "image/png" | "image/jpeg" | "image/webp" } | undefined
-  const rawStyleKey = req.styleKey === false ? undefined : (req.styleKey ?? cfg?.styleKey)
-  if (rawStyleKey) {
-    const skRel = normalizeRel(rawStyleKey)
-    if (!skRel) throw new Error(`river: invalid styleKey path ${JSON.stringify(rawStyleKey)}`)
-    const bytes = await readFile(safePath(project, skRel)).catch(() => {
-      throw new Error(`river: styleKey image ${skRel} could not be read`)
-    })
-    const parsed = imageSizeFromBytes(bytes)
-    if (!parsed || parsed.mimeType === "image/gif" || parsed.mimeType === "image/svg+xml") {
-      throw new Error(`river: styleKey image ${skRel} must be PNG/JPEG/WebP`)
-    }
-    styleKeyRef = { relPath: skRel, bytes, mimeType: parsed.mimeType }
-  }
-
-  let tilesDirRel: string | undefined
-  if (req.saveTilesDir) {
-    tilesDirRel = assertAssetsDir(project, req.saveTilesDir)
-  }
+  const overlapPx = Math.min(maxOverlap, Math.round(rawOverlap))
 
   const cols = Math.ceil(planImg.width / tileWidth)
   const rows = Math.ceil(planImg.height / tileHeight)
@@ -310,8 +259,8 @@ export async function paintTiledMap(req: TileMapPaintRequest, deps: TileMapPaint
   const paintedTiles: PaintedTileInfo[] = []
   const generateFn = deps.generate ?? ((r, a, o) => generateImage(r, a, o))
 
-  let lastProvider = provider
-  let lastModel = model
+  let lastProvider = setup.provider
+  let lastModel = setup.model
   let tileIdx = 0
 
   for (let row = 0; row < rows; row++) {
@@ -343,9 +292,9 @@ export async function paintTiledMap(req: TileMapPaintRequest, deps: TileMapPaint
 
       const references: ImageReferenceInput[] = []
       const refLines: string[] = []
-      if (styleKeyRef) {
-        references.push({ bytes: styleKeyRef.bytes, mimeType: styleKeyRef.mimeType, label: `Style key (${styleKeyRef.relPath})` })
-        refLines.push(`- Image ${references.length}: Project style key (${styleKeyRef.relPath}) — match this exact art style, palette mood, and brushwork.`)
+      if (setup.styleKeyRef) {
+        references.push({ bytes: setup.styleKeyRef.bytes, mimeType: setup.styleKeyRef.mimeType, label: `Style key (${setup.styleKeyRef.relPath})` })
+        refLines.push(`- Image ${references.length}: Project style key (${setup.styleKeyRef.relPath}) — match this exact art style, palette mood, and brushwork.`)
       }
       references.push({
         bytes: canvasBytes,
@@ -373,7 +322,7 @@ export async function paintTiledMap(req: TileMapPaintRequest, deps: TileMapPaint
       }
       if (req.prompt?.trim()) promptParts.push(`Environment setting:\n${req.prompt.trim()}`)
       if (cfg?.stylePrompt?.trim()) promptParts.push(`Art direction:\n${cfg.stylePrompt.trim()}`)
-      if (palette?.length) promptParts.push(`Shared HEX palette: ${palette.join(", ")}`)
+      if (setup.palette?.length) promptParts.push(`Shared HEX palette: ${setup.palette.join(", ")}`)
       promptParts.push(`Attached references:\n${refLines.join("\n")}`)
 
       const aspectRatio = inferAspectRatio(canvasW, canvasH)
@@ -383,23 +332,23 @@ export async function paintTiledMap(req: TileMapPaintRequest, deps: TileMapPaint
 
       const out = await generateFn(
         {
-          provider,
-          model,
+          provider: setup.provider,
+          model: setup.model,
           prompt: promptParts.join("\n\n"),
           aspectRatio,
-          size,
+          size: setup.size,
           background: "opaque",
           mimeType: "image/png",
           category: "backdrop",
           references,
           systemInstruction: assetSystemInstruction("opaque", { category: "backdrop" }),
         },
-        auth,
+        setup.auth,
         { signal: deps.signal },
       )
 
       if (out.mimeType !== "image/png") {
-        throw new Error(`river: expected PNG tile output from ${provider}, got ${out.mimeType}`)
+        throw new Error(`river: expected PNG tile output from ${setup.provider}, got ${out.mimeType}`)
       }
       lastProvider = out.provider
       lastModel = out.model
@@ -411,9 +360,9 @@ export async function paintTiledMap(req: TileMapPaintRequest, deps: TileMapPaint
       let tileInterior = cropRgba(paintedCanvas, leftOverlap, topOverlap, tw, th)
 
       // Apply per-tile palette/grid snap (at full tile resolution) so the next neighbor border is already snapped.
-      if (pixelSnap) {
+      if (setup.pixelSnap) {
         tileInterior = pixelSnapRgba(tileInterior, {
-          ...pixelSnap,
+          ...setup.pixelSnap,
           targetWidth: undefined,
           targetHeight: undefined,
           upscaleToSource: true,
@@ -421,13 +370,6 @@ export async function paintTiledMap(req: TileMapPaintRequest, deps: TileMapPaint
       }
 
       blitRgba(master, tileInterior, tx, ty)
-
-      let savedTileRel: string | undefined
-      if (tilesDirRel) {
-        const tileFileName = `tile_r${String(row).padStart(2, "0")}_c${String(col).padStart(2, "0")}.png`
-        savedTileRel = `${tilesDirRel}/${tileFileName}`
-        await writeAtomic(safePath(project, savedTileRel), encodePng(tileInterior))
-      }
 
       paintedTiles.push({
         col,
@@ -439,7 +381,6 @@ export async function paintTiledMap(req: TileMapPaintRequest, deps: TileMapPaint
         leftOverlap,
         topOverlap,
         surfaces: activeSurfaces.map((s) => `${s.hex}=${s.label}`),
-        ...(savedTileRel ? { file: savedTileRel } : {}),
       })
 
       tileIdx++
@@ -457,11 +398,47 @@ export async function paintTiledMap(req: TileMapPaintRequest, deps: TileMapPaint
   }
 
   let finalMaster = master
-  if (pixelSnap && !pixelSnap.upscaleToSource && (pixelSnap.cellSize || pixelSnap.targetWidth || pixelSnap.targetHeight)) {
-    finalMaster = pixelSnapRgba(master, pixelSnap).image
+  const downscalesMaster = Boolean(
+    setup.pixelSnap && !setup.pixelSnap.upscaleToSource && (setup.pixelSnap.cellSize || setup.pixelSnap.targetWidth || setup.pixelSnap.targetHeight),
+  )
+  if (downscalesMaster && setup.pixelSnap) {
+    finalMaster = pixelSnapRgba(master, setup.pixelSnap).image
   }
   const masterBytes = encodePng(finalMaster)
-  await writeAtomic(outAbs, masterBytes)
+  await writeFileAtomic(outAbs, masterBytes)
+
+  // Scale tile coordinates consistently with finalMaster when pixelSnap downscaled the master map.
+  const scaleX = finalMaster.width / master.width
+  const scaleY = finalMaster.height / master.height
+  const finalTileW = Math.max(1, Math.round(tileWidth * scaleX))
+  const finalTileH = Math.max(1, Math.round(tileHeight * scaleY))
+
+  const finalTiles: PaintedTileInfo[] = []
+  for (const t of paintedTiles) {
+    const fx = Math.floor(t.x * scaleX)
+    const fy = Math.floor(t.y * scaleY)
+    const fx1 = Math.min(finalMaster.width, Math.max(fx + 1, Math.round((t.x + t.width) * scaleX)))
+    const fy1 = Math.min(finalMaster.height, Math.max(fy + 1, Math.round((t.y + t.height) * scaleY)))
+    const fw = fx1 - fx
+    const fh = fy1 - fy
+
+    let savedTileRel: string | undefined
+    if (tilesDirRel) {
+      const tileFileName = `tile_r${String(t.row).padStart(2, "0")}_c${String(t.col).padStart(2, "0")}.png`
+      savedTileRel = `${tilesDirRel}/${tileFileName}`
+      const tileImg = cropRgba(finalMaster, fx, fy, fw, fh)
+      await writeFileAtomic(safePath(project, savedTileRel), encodePng(tileImg))
+    }
+
+    finalTiles.push({
+      ...t,
+      x: fx,
+      y: fy,
+      width: fw,
+      height: fh,
+      ...(savedTileRel ? { file: savedTileRel } : {}),
+    })
+  }
 
   if (tilesDirRel) {
     const manifest = {
@@ -471,27 +448,27 @@ export async function paintTiledMap(req: TileMapPaintRequest, deps: TileMapPaint
       height: finalMaster.height,
       cols,
       rows,
-      tileWidth,
-      tileHeight,
+      tileWidth: finalTileW,
+      tileHeight: finalTileH,
       overlapPx,
-      tiles: paintedTiles,
+      tiles: finalTiles,
     }
-    await writeAtomic(safePath(project, `${tilesDirRel}/tiles.json`), `${JSON.stringify(manifest, null, 2)}\n`)
+    await writeFileAtomic(safePath(project, `${tilesDirRel}/tiles.json`), `${JSON.stringify(manifest, null, 2)}\n`)
   }
 
   let normalMapFile: string | undefined
-  if (req.withNormalMap) {
+  if (normalOutRel) {
     const normalRes = await generateNormalMap(
       {
         workspaceRoot: project.root,
         sourceFile: outRel,
-        outFile: req.normalMapOut ?? defaultNormalMapOutPath(outRel),
-        provider,
-        model,
+        outFile: normalOutRel,
+        provider: setup.provider,
+        model: setup.model,
         apiKey: req.apiKey,
         baseUrl: req.baseUrl,
         apiMode: req.apiMode,
-        size,
+        size: setup.size,
         hint: "Top-down 2D pixel-art game arena ground, stone slabs, cracks, walls, and foliage reliefs.",
         overwrite: req.overwrite,
       },
@@ -501,24 +478,13 @@ export async function paintTiledMap(req: TileMapPaintRequest, deps: TileMapPaint
   }
 
   let godotCanvasTextureFile: string | undefined
-  if (req.godotCanvasTextureOut) {
-    if (!normalMapFile) {
-      throw new Error("river: godotCanvasTextureOut requires withNormalMap: true")
-    }
-    const tresRel = normalizeRel(req.godotCanvasTextureOut)
-    if (!tresRel || !tresRel.toLowerCase().endsWith(".tres")) {
-      throw new Error(`river: invalid Godot CanvasTexture .tres path ${JSON.stringify(req.godotCanvasTextureOut)}`)
-    }
-    const tresAbs = safePath(project, tresRel)
-    if (!req.overwrite && (await exists(tresAbs))) {
-      throw new Error(`river: ${tresRel} already exists; pass overwrite: true to replace it`)
-    }
+  if (tresRel && tresAbs && normalMapFile) {
     const tres = buildGodotCanvasTextureTres({
       diffuseResPath: `res://${outRel}`,
       normalResPath: `res://${normalMapFile}`,
       textureFilter: "nearest",
     })
-    await writeAtomic(tresAbs, tres)
+    await writeFileAtomic(tresAbs, tres)
     godotCanvasTextureFile = tresRel
   }
 
@@ -529,10 +495,10 @@ export async function paintTiledMap(req: TileMapPaintRequest, deps: TileMapPaint
     height: finalMaster.height,
     cols,
     rows,
-    tileWidth,
-    tileHeight,
+    tileWidth: finalTileW,
+    tileHeight: finalTileH,
     overlapPx,
-    tiles: paintedTiles,
+    tiles: finalTiles,
     provider: lastProvider,
     model: lastModel,
     sha256: sha256Hex(masterBytes),

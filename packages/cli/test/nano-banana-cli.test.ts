@@ -96,5 +96,11 @@ describe("Nano Banana 3 pipeline CLI commands", () => {
     const specJson = JSON.parse(specCap.stdout)
     expect(specJson.file).toBe("audio/zap.wav")
     expect(specJson.bytes).toBeGreaterThan(1000)
+
+    // Invalid numeric flags return exit code 2 instead of propagating NaN
+    const badDur = captureIo(root)
+    expect(await run(["audio", "spectrogram", "--source", "art/zap_spec.png", "--out", "audio/bad.wav", "--duration", "abc"], badDur.io)).toBe(2)
+    const badCols = captureIo(root)
+    expect(await run(["asset", "animate", "--source", "art/big.png", "--frame", "step 1", "--out", "art/a.png", "--cols", "abc"], badCols.io)).toBe(2)
   })
 })

@@ -181,7 +181,7 @@ Storyboard (--board defaults to main):
                                            generate one image asset directly into the project folder
   asset snap [dir] --source <rel.png> --out <rel.png> [--cell-size N] [--snap-width N] [--snap-height N] [--palette "#hex,..."] [--snap-mode mode|center|average] [--upscale] [--overwrite] [--json]
                                            snap an existing high-res PNG onto a crisp pixel-art grid and shared palette
-  asset normal-map [dir] --source <rel.png> [--out <rel.png>] [--hint "..."] [--overwrite] [--json]
+  asset normal-map [dir] (--source <rel.png> | --session <id> [--turn <id>]) [--out <rel.png>] [--hint "..."] [--overwrite] [--json]
                                            generate a paired tangent-space normal map aligned to a sprite or map PNG
   asset animate [dir] --source <base.png> (--frame "..."... | --frames-file <json>) --out <sheet.png> [--cols N] [--fps N] [--godot-tres <rel.tres>] [--with-normal] [--overwrite] [--json]
                                            copy a finished sprite N times and paint every animation frame in one request

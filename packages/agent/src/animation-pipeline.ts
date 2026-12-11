@@ -4,38 +4,39 @@
  * 2. Character turnaround design sheet ("One sheet, every frame")
  * 3. Pose-guided motion ("Every frame of a run starts as a rough pose")
  */
-import { createHash } from "node:crypto"
-import { access, mkdir, readFile, rename, writeFile } from "node:fs/promises"
-import path from "node:path"
+import { readFile } from "node:fs/promises"
 import { buildGodotSpriteFramesTres } from "@river/adapter-godot"
 import {
-  DEFAULT_IMAGE_PROVIDER,
   IMAGE_ASPECT_RATIOS,
-  IMAGE_SIZES,
   assertAssetTargetPath,
   buildPoseGuideSheet,
   buildPresetPoseFrames,
   buildRepeatedFrameSheet,
+  chooseGridCols,
   decodePng,
   encodePng,
   imageSizeFromBytes,
-  loadProject,
-  normalizeHexColor,
   normalizeRel,
   pixelSnapPng,
   safePath,
   sliceGridSprites,
   type ImageAspectRatio,
-  type ImageSizePreset,
-  type PixelSnapOptions,
   type PoseDirection,
   type PosePreset,
   type SpriteRect,
 } from "@river/core"
 import type { AssetJobDeps, AssetJobSettings } from "./asset-jobs"
-import { assetSystemInstruction, generateImage, getImageProvider, resolveImageApiKey, type ImageProviderAuth, type ImageReferenceInput } from "./image/index"
+import { assetSystemInstruction, generateImage, type ImageReferenceInput } from "./image/index"
 import { defaultNormalMapOutPath, generateNormalMap } from "./normal-map"
-import { isValidModel } from "./types"
+import {
+  assertSafeProjectFile,
+  fileExists,
+  inferAspectRatio,
+  resolveImagePipelineSetup,
+  sha256Hex,
+  writeFileAtomic,
+  type PipelineImageBaseSettings,
+} from "./pipeline-utils"
 
 export interface AnimationExportOptions {
   /** Animation name inside the generated Godot SpriteFrames `.tres` (default `"default"`). */
@@ -53,7 +54,8 @@ export interface AnimationExportOptions {
 }
 
 export interface CopyDescribeAnimRequest
-  extends Pick<AssetJobSettings, "provider" | "model" | "apiKey" | "baseUrl" | "apiMode" | "aspectRatio" | "size" | "styleKey" | "pixelSnap" | "colorFont">,
+  extends PipelineImageBaseSettings,
+    Pick<AssetJobSettings, "aspectRatio">,
     AnimationExportOptions {
   workspaceRoot: string
   /** Project-relative path to the approved base sprite PNG to duplicate N times. */
@@ -73,8 +75,7 @@ export interface CopyDescribeAnimRequest
   overwrite?: boolean
 }
 
-export interface DesignSheetRequest
-  extends Pick<AssetJobSettings, "provider" | "model" | "apiKey" | "baseUrl" | "apiMode" | "aspectRatio" | "size" | "styleKey" | "pixelSnap" | "colorFont"> {
+export interface DesignSheetRequest extends PipelineImageBaseSettings, Pick<AssetJobSettings, "aspectRatio"> {
   workspaceRoot: string
   /** Character name and visual description. */
   characterPrompt: string
@@ -88,7 +89,8 @@ export interface DesignSheetRequest
 }
 
 export interface PoseGuidedAnimRequest
-  extends Pick<AssetJobSettings, "provider" | "model" | "apiKey" | "baseUrl" | "apiMode" | "aspectRatio" | "size" | "styleKey" | "pixelSnap" | "colorFont">,
+  extends PipelineImageBaseSettings,
+    Pick<AssetJobSettings, "aspectRatio">,
     AnimationExportOptions {
   workspaceRoot: string
   /** Project-relative path to the approved character design sheet PNG. */
@@ -142,108 +144,63 @@ export interface DesignSheetResult {
   sha256: string
 }
 
-const exists = (abs: string) =>
-  access(abs).then(
-    () => true,
-    () => false,
-  )
-
-const sha256Hex = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
-
-async function writeAtomic(file: string, content: Uint8Array | string): Promise<void> {
-  await mkdir(path.dirname(file), { recursive: true })
-  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${Date.now()}.tmp`)
-  await writeFile(tmp, content)
-  await rename(tmp, file)
+interface PreFlightAnimationPaths {
+  outRel: string
+  outAbs: string
+  normalMapRel?: string
+  tresRel?: string
+  tresAbs?: string
+  fps: number
 }
 
-function inferAspectRatio(width: number, height: number): ImageAspectRatio {
-  const ratio = width / Math.max(1, height)
-  const candidates: { ar: ImageAspectRatio; val: number }[] = [
-    { ar: "1:1", val: 1 },
-    { ar: "16:9", val: 16 / 9 },
-    { ar: "9:16", val: 9 / 16 },
-    { ar: "4:3", val: 4 / 3 },
-    { ar: "3:4", val: 3 / 4 },
-    { ar: "3:2", val: 3 / 2 },
-    { ar: "2:3", val: 2 / 3 },
-  ]
-  let best = candidates[0]!
-  let bestDiff = Number.POSITIVE_INFINITY
-  for (const c of candidates) {
-    const diff = Math.abs(Math.log(ratio / c.val))
-    if (diff < bestDiff) {
-      bestDiff = diff
-      best = c
+/** Validate all animation output targets & overwrite constraints BEFORE making any API calls. */
+async function preFlightAnimationExports(
+  project: { root: string },
+  outFile: string,
+  exportOpts: AnimationExportOptions,
+  overwrite?: boolean,
+): Promise<PreFlightAnimationPaths> {
+  const fps = exportOpts.fps ?? 10
+  if (!Number.isFinite(fps) || fps <= 0) {
+    throw new Error(`river: animation fps must be a positive finite number (got ${String(fps)})`)
+  }
+  const outRel = assertAssetTargetPath(project, outFile, "image/png")
+  const outAbs = safePath(project, outRel)
+  if (!overwrite && (await fileExists(outAbs))) {
+    throw new Error(`river: ${outRel} already exists; pass overwrite: true to replace it`)
+  }
+
+  let normalMapRel: string | undefined
+  if (exportOpts.withNormalMap) {
+    normalMapRel = assertAssetTargetPath(project, exportOpts.normalMapOut ?? defaultNormalMapOutPath(outRel), "image/png")
+    const normalAbs = safePath(project, normalMapRel)
+    if (!overwrite && (await fileExists(normalAbs))) {
+      throw new Error(`river: ${normalMapRel} already exists; pass overwrite: true to replace it`)
     }
   }
-  return best.ar
-}
 
-async function resolveCommonSetup(
-  req: Pick<AssetJobSettings, "provider" | "model" | "apiKey" | "baseUrl" | "apiMode" | "size" | "styleKey" | "pixelSnap" | "colorFont"> & {
-    workspaceRoot: string
-  },
-  deps: AssetJobDeps,
-) {
-  const project = await loadProject(req.workspaceRoot)
-  const cfg = project.manifest.imageGen
-  const provider = (req.provider ?? cfg?.provider ?? DEFAULT_IMAGE_PROVIDER).trim().toLowerCase()
-  const info = getImageProvider(provider)
-  const model = (req.model ?? cfg?.model ?? info.defaultModel).trim()
-  if (!isValidModel(model)) throw new Error(`river: invalid image model id ${JSON.stringify(model)}`)
-  const size: ImageSizePreset = req.size ?? cfg?.size ?? "2K"
-  if (!IMAGE_SIZES.includes(size)) throw new Error(`river: unsupported image size ${JSON.stringify(size)}`)
-
-  const resolvedKey = resolveImageApiKey(provider, req.apiKey, deps.env)
-  if (!deps.generate && !resolvedKey.apiKey) {
-    throw new Error(`river: no API key configured for ${provider}. Set ${info.envKeys.join(" or ")} or configure it in Settings.`)
-  }
-  const auth: ImageProviderAuth = {
-    ...(resolvedKey.apiKey ? { apiKey: resolvedKey.apiKey } : {}),
-    ...(req.baseUrl ? { baseUrl: req.baseUrl } : {}),
-    ...(req.apiMode ? { apiMode: req.apiMode } : {}),
-  }
-
-  const palette = (req.colorFont?.palette ?? cfg?.palette)
-    ?.map((c) => normalizeHexColor(c))
-    .filter((c): c is string => Boolean(c))
-    .slice(0, 64)
-  const rawSnap = req.pixelSnap === false ? undefined : (req.pixelSnap ?? cfg?.pixelSnap)
-  const pixelSnap: PixelSnapOptions | undefined = rawSnap
-    ? { ...rawSnap, ...(rawSnap.palette ? {} : palette?.length ? { palette } : {}) }
-    : undefined
-
-  let styleKeyRef: { relPath: string; bytes: Uint8Array; mimeType: "image/png" | "image/jpeg" | "image/webp" } | undefined
-  const rawStyleKey = req.styleKey === false ? undefined : (req.styleKey ?? cfg?.styleKey)
-  if (rawStyleKey) {
-    const skRel = normalizeRel(rawStyleKey)
-    if (!skRel) throw new Error(`river: invalid styleKey path ${JSON.stringify(rawStyleKey)}`)
-    const bytes = await readFile(safePath(project, skRel)).catch(() => {
-      throw new Error(`river: styleKey image ${skRel} could not be read`)
-    })
-    const parsed = imageSizeFromBytes(bytes)
-    if (!parsed || parsed.mimeType === "image/gif" || parsed.mimeType === "image/svg+xml") {
-      throw new Error(`river: styleKey image ${skRel} must be PNG/JPEG/WebP`)
+  let tresRel: string | undefined
+  let tresAbs: string | undefined
+  if (exportOpts.godotSpriteFramesOut) {
+    tresRel = assertSafeProjectFile(project, exportOpts.godotSpriteFramesOut, [".tres"], "Godot .tres path")
+    tresAbs = safePath(project, tresRel)
+    if (!overwrite && (await fileExists(tresAbs))) {
+      throw new Error(`river: ${tresRel} already exists; pass overwrite: true to replace it`)
     }
-    styleKeyRef = { relPath: skRel, bytes, mimeType: parsed.mimeType }
   }
 
-  return { project, cfg, provider, model, size, auth, pixelSnap, palette, styleKeyRef }
-}
-
-function assertSafeTresPath(project: { root: string }, relPath: string): string {
-  const rel = normalizeRel(relPath)
-  if (!rel || !rel.toLowerCase().endsWith(".tres")) {
-    throw new Error(`river: invalid Godot .tres path ${JSON.stringify(relPath)}`)
+  return {
+    outRel,
+    outAbs,
+    ...(normalMapRel ? { normalMapRel } : {}),
+    ...(tresRel ? { tresRel, tresAbs } : {}),
+    fps,
   }
-  safePath(project, rel)
-  return rel
 }
 
 async function finalizeAnimationOutputs(opts: {
   project: { root: string }
-  sheetRel: string
+  paths: PreFlightAnimationPaths
   sheetBytes: Uint8Array
   cols: number
   rows: number
@@ -261,12 +218,12 @@ async function finalizeAnimationOutputs(opts: {
   const sprites = allSprites.slice(0, opts.frameCount)
 
   let normalMapFile: string | undefined
-  if (opts.exportOpts.withNormalMap) {
+  if (opts.paths.normalMapRel) {
     const normalRes = await generateNormalMap(
       {
         workspaceRoot: opts.project.root,
-        sourceFile: opts.sheetRel,
-        outFile: opts.exportOpts.normalMapOut ?? defaultNormalMapOutPath(opts.sheetRel),
+        sourceFile: opts.paths.outRel,
+        outFile: opts.paths.normalMapRel,
         ...opts.normalReqBase,
         overwrite: opts.overwrite,
       },
@@ -276,27 +233,22 @@ async function finalizeAnimationOutputs(opts: {
   }
 
   let godotSpriteFramesFile: string | undefined
-  if (opts.exportOpts.godotSpriteFramesOut) {
-    const tresRel = assertSafeTresPath(opts.project, opts.exportOpts.godotSpriteFramesOut)
-    const tresAbs = safePath(opts.project, tresRel)
-    if (!opts.overwrite && (await exists(tresAbs))) {
-      throw new Error(`river: ${tresRel} already exists; pass overwrite: true to replace it`)
-    }
+  if (opts.paths.tresRel && opts.paths.tresAbs) {
     const tres = buildGodotSpriteFramesTres({
-      textureResPath: `res://${opts.sheetRel}`,
+      textureResPath: `res://${opts.paths.outRel}`,
       ...(normalMapFile ? { normalTextureResPath: `res://${normalMapFile}` } : {}),
       sprites,
       animations: [
         {
           name: opts.exportOpts.animationName?.trim() || "default",
           spriteIds: sprites.map((s) => s.id),
-          fps: opts.exportOpts.fps ?? 10,
+          fps: opts.paths.fps,
           loop: opts.exportOpts.loop ?? true,
         },
       ],
     })
-    await writeAtomic(tresAbs, tres)
-    godotSpriteFramesFile = tresRel
+    await writeFileAtomic(opts.paths.tresAbs, tres)
+    godotSpriteFramesFile = opts.paths.tresRel
   }
 
   return {
@@ -317,14 +269,21 @@ export async function generateCopyDescribeAnimation(
   const frames = req.frames.map((f) => f.trim()).filter(Boolean)
   if (frames.length === 0) throw new Error("river: generateCopyDescribeAnimation requires at least one frame description")
 
-  const setup = await resolveCommonSetup(req, deps)
+  const setup = await resolveImagePipelineSetup({ ...req, defaultSize: "2K" }, deps)
   const { project } = setup
   const baseRel = normalizeRel(req.baseSpriteFile)
   if (!baseRel) throw new Error(`river: invalid baseSpriteFile path ${JSON.stringify(req.baseSpriteFile)}`)
-  const outRel = assertAssetTargetPath(project, req.outFile, "image/png")
-  const outAbs = safePath(project, outRel)
-  if (!req.overwrite && (await exists(outAbs))) {
-    throw new Error(`river: ${outRel} already exists; pass overwrite: true to replace it`)
+
+  const paths = await preFlightAnimationExports(project, req.outFile, req, req.overwrite)
+
+  let refSheetRel: string | undefined
+  let refSheetAbs: string | undefined
+  if (req.saveReferenceSheet) {
+    refSheetRel = assertAssetTargetPath(project, req.saveReferenceSheet, "image/png")
+    refSheetAbs = safePath(project, refSheetRel)
+    if (!req.overwrite && (await fileExists(refSheetAbs))) {
+      throw new Error(`river: ${refSheetRel} already exists; pass overwrite: true to replace it`)
+    }
   }
 
   const baseBytes = await readFile(safePath(project, baseRel)).catch(() => {
@@ -337,11 +296,13 @@ export async function generateCopyDescribeAnimation(
   })
   const refSheetBytes = encodePng(layout.image)
 
-  let referenceSheetFile: string | undefined
-  if (req.saveReferenceSheet) {
-    const refRel = assertAssetTargetPath(project, req.saveReferenceSheet, "image/png")
-    await writeAtomic(safePath(project, refRel), refSheetBytes)
-    referenceSheetFile = refRel
+  const aspectRatio: ImageAspectRatio = req.aspectRatio ?? inferAspectRatio(layout.image.width, layout.image.height)
+  if (!IMAGE_ASPECT_RATIOS.includes(aspectRatio)) {
+    throw new Error(`river: unsupported aspect ratio ${JSON.stringify(aspectRatio)}`)
+  }
+
+  if (refSheetAbs) {
+    await writeFileAtomic(refSheetAbs, refSheetBytes)
   }
 
   const references: ImageReferenceInput[] = []
@@ -373,11 +334,6 @@ export async function generateCopyDescribeAnimation(
     ...frames.map((desc, idx) => `${idx + 1}. ${desc}`),
   )
 
-  const aspectRatio: ImageAspectRatio = req.aspectRatio ?? inferAspectRatio(layout.image.width, layout.image.height)
-  if (!IMAGE_ASPECT_RATIOS.includes(aspectRatio)) {
-    throw new Error(`river: unsupported aspect ratio ${JSON.stringify(aspectRatio)}`)
-  }
-
   const generateFn = deps.generate ?? ((r, a, o) => generateImage(r, a, o))
   const out = await generateFn(
     {
@@ -406,10 +362,10 @@ export async function generateCopyDescribeAnimation(
     finalH = snapped.height
   }
 
-  await writeAtomic(outAbs, finalBytes)
+  await writeFileAtomic(paths.outAbs, finalBytes)
   const finalized = await finalizeAnimationOutputs({
     project,
-    sheetRel: outRel,
+    paths,
     sheetBytes: finalBytes,
     cols: layout.cols,
     rows: layout.rows,
@@ -428,7 +384,7 @@ export async function generateCopyDescribeAnimation(
   })
 
   return {
-    file: outRel,
+    file: paths.outRel,
     width: finalW,
     height: finalH,
     cols: layout.cols,
@@ -439,7 +395,7 @@ export async function generateCopyDescribeAnimation(
     model: out.model,
     ...(out.interactionId ? { interactionId: out.interactionId } : {}),
     sha256: sha256Hex(finalBytes),
-    ...(referenceSheetFile ? { referenceSheetFile } : {}),
+    ...(refSheetRel ? { referenceSheetFile: refSheetRel } : {}),
     ...(finalized.normalMapFile ? { normalMapFile: finalized.normalMapFile } : {}),
     ...(finalized.godotSpriteFramesFile ? { godotSpriteFramesFile: finalized.godotSpriteFramesFile } : {}),
   }
@@ -452,12 +408,17 @@ export async function generateDesignSheet(req: DesignSheetRequest, deps: AssetJo
   const views: 4 | 8 = req.views ?? 4
   if (views !== 4 && views !== 8) throw new Error(`river: views must be 4 or 8 (got ${String(views)})`)
 
-  const setup = await resolveCommonSetup(req, deps)
+  const setup = await resolveImagePipelineSetup({ ...req, defaultSize: "2K" }, deps)
   const { project } = setup
   const outRel = assertAssetTargetPath(project, req.outFile, "image/png")
   const outAbs = safePath(project, outRel)
-  if (!req.overwrite && (await exists(outAbs))) {
+  if (!req.overwrite && (await fileExists(outAbs))) {
     throw new Error(`river: ${outRel} already exists; pass overwrite: true to replace it`)
+  }
+
+  const aspectRatio: ImageAspectRatio = req.aspectRatio ?? "16:9"
+  if (!IMAGE_ASPECT_RATIOS.includes(aspectRatio)) {
+    throw new Error(`river: unsupported aspect ratio ${JSON.stringify(aspectRatio)}`)
   }
 
   const references: ImageReferenceInput[] = []
@@ -495,7 +456,6 @@ export async function generateDesignSheet(req: DesignSheetRequest, deps: AssetJo
   if (setup.palette?.length) promptLines.push(`Shared HEX palette: ${setup.palette.join(", ")}`)
   if (refLines.length > 0) promptLines.push(`Attached references:\n${refLines.join("\n")}`)
 
-  const aspectRatio: ImageAspectRatio = req.aspectRatio ?? (views === 4 ? "16:9" : "16:9")
   const generateFn = deps.generate ?? ((r, a, o) => generateImage(r, a, o))
   const out = await generateFn(
     {
@@ -524,7 +484,7 @@ export async function generateDesignSheet(req: DesignSheetRequest, deps: AssetJo
     finalH = snapped.height
   }
 
-  await writeAtomic(outAbs, finalBytes)
+  await writeFileAtomic(outAbs, finalBytes)
   return {
     file: outRel,
     views,
@@ -544,14 +504,21 @@ export async function generatePoseGuidedAnimation(
   req: PoseGuidedAnimRequest,
   deps: AssetJobDeps = {},
 ): Promise<AnimationSheetResult> {
-  const setup = await resolveCommonSetup(req, deps)
+  const setup = await resolveImagePipelineSetup({ ...req, defaultSize: "2K" }, deps)
   const { project } = setup
   const designRel = normalizeRel(req.designSheetFile)
   if (!designRel) throw new Error(`river: invalid designSheetFile path ${JSON.stringify(req.designSheetFile)}`)
-  const outRel = assertAssetTargetPath(project, req.outFile, "image/png")
-  const outAbs = safePath(project, outRel)
-  if (!req.overwrite && (await exists(outAbs))) {
-    throw new Error(`river: ${outRel} already exists; pass overwrite: true to replace it`)
+
+  const paths = await preFlightAnimationExports(project, req.outFile, req, req.overwrite)
+
+  let savePoseRel: string | undefined
+  let savePoseAbs: string | undefined
+  if (req.savePoseGuide && !req.poseGuideFile) {
+    savePoseRel = assertAssetTargetPath(project, req.savePoseGuide, "image/png")
+    savePoseAbs = safePath(project, savePoseRel)
+    if (!req.overwrite && (await fileExists(savePoseAbs))) {
+      throw new Error(`river: ${savePoseRel} already exists; pass overwrite: true to replace it`)
+    }
   }
 
   const designBytes = await readFile(safePath(project, designRel)).catch(() => {
@@ -583,13 +550,17 @@ export async function generatePoseGuidedAnimation(
     poseW = parsedPose.w
     poseH = parsedPose.h
     frameCount = req.frameCount ?? 8
-    cols = req.cols ?? Math.min(frameCount, frameCount <= 6 ? frameCount : Math.ceil(Math.sqrt(frameCount)))
-    rows = Math.ceil(frameCount / cols)
+    const grid = chooseGridCols(frameCount, req.cols)
+    cols = grid.cols
+    rows = grid.rows
     referenceSheetFile = poseRel
   } else {
     const preset: PosePreset = req.posePreset ?? "run"
     const direction: PoseDirection = req.direction ?? "se"
     const cellSize = req.cellSize ?? 128
+    if (!Number.isInteger(cellSize) || cellSize <= 0) {
+      throw new Error(`river: cellSize must be a positive integer (got ${String(cellSize)})`)
+    }
     const poseFrames = buildPresetPoseFrames(preset, {
       ...(req.frameCount !== undefined ? { frameCount: req.frameCount } : {}),
       direction,
@@ -607,11 +578,15 @@ export async function generatePoseGuidedAnimation(
     rows = layout.rows
     frameCount = poseFrames.length
 
-    if (req.savePoseGuide) {
-      const saveRel = assertAssetTargetPath(project, req.savePoseGuide, "image/png")
-      await writeAtomic(safePath(project, saveRel), poseGuideBytes)
-      referenceSheetFile = saveRel
+    if (savePoseAbs && savePoseRel) {
+      await writeFileAtomic(savePoseAbs, poseGuideBytes)
+      referenceSheetFile = savePoseRel
     }
+  }
+
+  const aspectRatio: ImageAspectRatio = req.aspectRatio ?? inferAspectRatio(poseW, poseH)
+  if (!IMAGE_ASPECT_RATIOS.includes(aspectRatio)) {
+    throw new Error(`river: unsupported aspect ratio ${JSON.stringify(aspectRatio)}`)
   }
 
   const references: ImageReferenceInput[] = []
@@ -635,18 +610,13 @@ export async function generatePoseGuidedAnimation(
     `Paint the character from Image ${designIdx} directly over every pose in Image ${poseIdx} to create a ${frameCount}-frame ${presetDesc} sprite sheet in the exact same ${cols}×${rows} grid.`,
     "Requirements:",
     "- Replace each color-coded mannequin/pose guide completely with the finished character (do not leave any stick-figure/mannequin colors visible).",
-    "- Match the exact limb angles, stride, center of mass, and cell alignment of Image " + poseIdx + ".",
+    `- Match the exact limb angles, stride, center of mass, and cell alignment of Image ${poseIdx}.`,
     "- Preserve consistent character proportions, outfit details, outline weight, and transparent background across all frames. No grid lines or text.",
   ]
   if (req.prompt?.trim()) promptLines.push(`Animation direction:\n${req.prompt.trim()}`)
   if (setup.cfg?.stylePrompt?.trim()) promptLines.push(`Art direction: ${setup.cfg.stylePrompt.trim()}`)
   if (setup.palette?.length) promptLines.push(`Shared HEX palette: ${setup.palette.join(", ")}`)
   promptLines.push(`Attached references:\n${refLines.join("\n")}`)
-
-  const aspectRatio: ImageAspectRatio = req.aspectRatio ?? inferAspectRatio(poseW, poseH)
-  if (!IMAGE_ASPECT_RATIOS.includes(aspectRatio)) {
-    throw new Error(`river: unsupported aspect ratio ${JSON.stringify(aspectRatio)}`)
-  }
 
   const generateFn = deps.generate ?? ((r, a, o) => generateImage(r, a, o))
   const out = await generateFn(
@@ -676,10 +646,10 @@ export async function generatePoseGuidedAnimation(
     finalH = snapped.height
   }
 
-  await writeAtomic(outAbs, finalBytes)
+  await writeFileAtomic(paths.outAbs, finalBytes)
   const finalized = await finalizeAnimationOutputs({
     project,
-    sheetRel: outRel,
+    paths,
     sheetBytes: finalBytes,
     cols,
     rows,
@@ -701,7 +671,7 @@ export async function generatePoseGuidedAnimation(
   })
 
   return {
-    file: outRel,
+    file: paths.outRel,
     width: finalW,
     height: finalH,
     cols,
