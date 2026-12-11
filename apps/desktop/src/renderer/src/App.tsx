@@ -1,9 +1,22 @@
-import { type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { type CSSProperties, type PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react"
 import type { ActiveContext } from "@river/agent"
 import type { AgentStatus, CanvasTheme, ImageGenStatus, PlaySnapshot, ProjectInfo, StoryDTO, ViewId } from "../../shared/api"
 import { NewProjectDialog } from "./components/NewProjectDialog"
 import { ProjectDrawer } from "./components/ProjectDrawer"
 import { SettingsDialog } from "./components/SettingsDialog"
+import { IconRail } from "./layout/IconRail"
+import { RiverMark, StudioTopBar } from "./layout/StudioTopBar"
+import {
+  PRESET_SPECS,
+  type WorkspacePreset,
+  createInitialWorkspaceState,
+  resolveViewportBand,
+  resolveVisibleTiles,
+  workspaceReducer,
+} from "./layout/workspaceModel"
+import { CommandPalette, type CommandItem } from "./ui/CommandPalette"
+import { SegmentedControl, type SegmentedOption } from "./ui/SegmentedControl"
+import { Tile } from "./ui/Tile"
 import { cx, errorText, isSmoke } from "./util"
 import { type AgentContext, type AgentSession, AgentView, useAgentSession } from "./views/AgentView"
 import { type AssetsTabId, resolveAgentNavigation } from "./views/agentNav"
@@ -15,88 +28,41 @@ import { PathsView } from "./views/PathsView"
 import { PlaytestView } from "./views/PlaytestView"
 import { StoryMapView } from "./views/StoryMapView"
 
-const NAV: { id: ViewId; label: string; icon: ReactNode }[] = [
-  {
-    id: "story-map",
-    label: "Story",
-    icon: (
-      <svg viewBox="0 0 16 16" aria-hidden>
-        <rect x="1.5" y="2" width="5" height="4" rx="1" />
-        <rect x="9.5" y="2" width="5" height="4" rx="1" />
-        <rect x="9.5" y="10" width="5" height="4" rx="1" />
-        <path d="M6.5 4h3M8 4v8h1.5" />
-      </svg>
-    ),
-  },
-  {
-    id: "frames",
-    label: "Game",
-    icon: (
-      <svg viewBox="0 0 16 16" aria-hidden>
-        <rect x="1.5" y="3" width="13" height="10" rx="1.2" />
-        <path d="M6.5 5.8v4.4L10.5 8z" />
-      </svg>
-    ),
-  },
-  {
-    id: "assets",
-    label: "Assets",
-    icon: (
-      <svg viewBox="0 0 16 16" aria-hidden>
-        <rect x="2" y="2" width="5" height="5" rx="0.8" />
-        <rect x="9" y="2" width="5" height="5" rx="0.8" />
-        <rect x="2" y="9" width="5" height="5" rx="0.8" />
-        <path d="M11.5 9.2v4.6M9.2 11.5h4.6" />
-      </svg>
-    ),
-  },
-  {
-    id: "canvas",
-    label: "Board",
-    icon: (
-      <svg viewBox="0 0 16 16" aria-hidden>
-        <rect x="1.5" y="2.5" width="6" height="5" rx="0.8" />
-        <rect x="9" y="6" width="5.5" height="6.5" rx="0.8" />
-        <path d="M2.5 11.5c1.5-1.8 3-1.8 4.2 0s2 .8 2-.2" />
-      </svg>
-    ),
-  },
+type CompanionMode = "preview" | "playtest"
+
+const COMPANION_MODE_OPTIONS: readonly SegmentedOption<CompanionMode>[] = [
+  { id: "preview", label: "Preview", dataAction: "companion-mode-preview" },
+  { id: "playtest", label: "Playtest", dataAction: "companion-mode-playtest" },
 ]
 
-const RAIL_MIN_W = 300
-const RAIL_MAX_W = 680
-const RAIL_DEFAULT_W = 390
-
-function RiverMark() {
-  return (
-    <svg className="mark" viewBox="0 0 24 24" aria-hidden>
-      <path d="M2 8c3-3 5 3 8 0s5 3 8 0 3-1 4-1" />
-      <path d="M2 13c3-3 5 3 8 0s5 3 8 0 3-1 4-1" />
-      <path d="M2 18c3-3 5 3 8 0s5 3 8 0 3-1 4-1" />
-    </svg>
-  )
+function isEditableElement(el: Element | null): boolean {
+  if (!el || !(el instanceof HTMLElement)) return false
+  const tag = el.tagName
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable
 }
 
 function Welcome(props: { project: ProjectInfo | null; onOpen(): void; onNewProject(): void }) {
   return (
     <div className="welcome">
-      <RiverMark />
-      <h1>River</h1>
-      <p>Open a game folder that has a river.json, or scaffold a new game project with starter story, state, and runtime.</p>
-      {props.project?.error && (
-        <div className="banner banner-err">
-          <b className="mono">{props.project.root}</b>
-          <br />
-          {props.project.error}
+      <div className="welcome-card">
+        <RiverMark />
+        <h1>River</h1>
+        <p>Open a game folder that has a river.json, or scaffold a new game project with starter story, state, and runtime.</p>
+        {props.project?.error && (
+          <div className="banner banner-err">
+            <b className="mono">{props.project.root}</b>
+            <br />
+            {props.project.error}
+          </div>
+        )}
+        <div className="welcome-actions">
+          <button className="btn btn-primary" onClick={props.onOpen}>
+            Open project…
+          </button>
+          <button className="btn" data-action="new-project" onClick={props.onNewProject}>
+            New game project
+          </button>
         </div>
-      )}
-      <div className="welcome-actions">
-        <button className="btn btn-primary" onClick={props.onOpen}>
-          Open project…
-        </button>
-        <button className="btn" data-action="new-project" onClick={props.onNewProject}>
-          New game project
-        </button>
       </div>
     </div>
   )
@@ -398,11 +364,14 @@ function ProjectViewHost(props: {
 
 export function App() {
   const [project, setProject] = useState<ProjectInfo | null | undefined>(undefined)
-  const [view, setView] = useState<ViewId>("story-map")
-  const [lastStageView, setLastStageView] = useState<ViewId>("story-map")
-  const [agentRailOpen, setAgentRailOpen] = useState(!isSmoke)
-  const [railWidth, setRailWidth] = useState(RAIL_DEFAULT_W)
-  const [resizingRail, setResizingRail] = useState(false)
+  const [ws, dispatch] = useReducer(workspaceReducer, isSmoke, createInitialWorkspaceState)
+  const [bentoHostEl, setBentoHostEl] = useState<HTMLDivElement | null>(null)
+  const [bentoWidth, setBentoWidth] = useState<number>(() =>
+    typeof window !== "undefined" ? Math.max(window.innerWidth - 52, 960) : 1440,
+  )
+  const [resizingAgent, setResizingAgent] = useState(false)
+  const [companionMode, setCompanionMode] = useState<CompanionMode>("playtest")
+  const [companionPreviewReload, setCompanionPreviewReload] = useState(0)
   const [storyRel, setStoryRel] = useState<string>("")
   const [story, setStory] = useState<StoryDTO | null>(null)
   const [storyError, setStoryError] = useState<string | null>(null)
@@ -432,9 +401,10 @@ export function App() {
   const [board, setBoard] = useState<string | null>(null)
   const [canvasTheme, setCanvasTheme] = useState<CanvasTheme>("paper")
 
+  const view = ws.stage
+
   const navigateView = useCallback((next: ViewId) => {
-    setView(next)
-    if (next !== "agent") setLastStageView(next)
+    dispatch({ type: "NAVIGATE_STAGE", stage: next })
   }, [])
 
   const agent = useAgentSession({
@@ -457,6 +427,21 @@ export function App() {
   const storyRelRef = useRef(storyRel)
   storyRelRef.current = storyRel
   const rootRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    if (!bentoHostEl) return
+    const updateWidth = (w: number) => {
+      if (w > 0) setBentoWidth(Math.round(w))
+    }
+    updateWidth(bentoHostEl.getBoundingClientRect().width)
+    if (typeof ResizeObserver === "undefined") return
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0]
+      if (entry) updateWidth(entry.contentRect.width)
+    })
+    observer.observe(bentoHostEl)
+    return () => observer.disconnect()
+  }, [bentoHostEl])
 
   const applyProject = useCallback(
     (p: ProjectInfo | null) => {
@@ -497,7 +482,8 @@ export function App() {
         setFrameFocus(undefined)
         setAgentPrefill(undefined)
         setAgentCtx({ mode: "build" })
-        if (!isSmoke) setAgentRailOpen(true)
+        setCompanionMode(p.hasWebPreview ? "preview" : "playtest")
+        if (!isSmoke) dispatch({ type: "SET_AGENT_OPEN", open: true })
         agentReset()
       } else {
         setStoryRel((cur) => (cur && p.stories.includes(cur) ? cur : (p.stories[0] ?? "")))
@@ -612,11 +598,16 @@ export function App() {
 
   const focusAgent = useCallback(() => {
     if (isSmoke) {
-      setView("agent")
+      dispatch({ type: "NAVIGATE_STAGE", stage: "agent" })
       return
     }
-    if (view !== "agent") setAgentRailOpen(true)
-  }, [view])
+    if (ws.stage !== "agent") {
+      dispatch({ type: "SET_AGENT_OPEN", open: true })
+      if (ws.maximizedTile === "stage" || ws.maximizedTile === "companion") {
+        dispatch({ type: "CLEAR_MAXIMIZE" })
+      }
+    }
+  }, [ws.stage, ws.maximizedTile])
 
   const onAgentIntent = (i: AgentIntent) => {
     setAgentCtx(i.mode === "plan" ? { mode: "plan", threadId: i.threadId } : { mode: "implement", planId: i.planId })
@@ -667,23 +658,132 @@ export function App() {
     setStoryStale(true)
   }, [applyProject, loadStory])
 
-  const startRailResize = (e: ReactPointerEvent<HTMLDivElement>) => {
+  const handleSetPlaySnap = useCallback((s: PlaySnapshot | null) => {
+    setPlaySnap(s)
+    setStoryStale(false)
+  }, [])
+
+  const toggleAgentCockpit = useCallback(() => {
+    if (ws.stage === "agent") {
+      dispatch({ type: "NAVIGATE_STAGE", stage: ws.lastStage === "agent" ? "story-map" : ws.lastStage })
+      dispatch({ type: "SET_AGENT_OPEN", open: true })
+      return
+    }
+    if (ws.maximizedTile === "stage" || ws.maximizedTile === "companion") {
+      dispatch({ type: "CLEAR_MAXIMIZE" })
+      dispatch({ type: "SET_AGENT_OPEN", open: true })
+      return
+    }
+    dispatch({ type: "TOGGLE_AGENT" })
+  }, [ws.stage, ws.lastStage, ws.maximizedTile])
+
+  const toggleExpandAgent = useCallback(() => {
+    if (ws.stage === "agent") {
+      dispatch({ type: "NAVIGATE_STAGE", stage: ws.lastStage === "agent" ? "story-map" : ws.lastStage })
+      dispatch({ type: "SET_AGENT_OPEN", open: true })
+    } else {
+      dispatch({ type: "TOGGLE_MAXIMIZE", tile: "agent" })
+    }
+  }, [ws.stage, ws.lastStage])
+
+  const handleSelectPreset = useCallback(
+    (preset: WorkspacePreset) => {
+      dispatch({ type: "SET_PRESET", preset })
+      if (preset === "playtest") {
+        setCompanionMode("playtest")
+      } else if (preset === "all-in" && project?.hasWebPreview) {
+        setCompanionMode("preview")
+      }
+    },
+    [project?.hasWebPreview],
+  )
+
+  const handlePickProject = useCallback(() => {
+    void window.river.pickProject().then(applyProject)
+  }, [applyProject])
+
+  const startPlaytestFromSelected = useCallback(() => {
+    if (!project || project.stories.length === 0) {
+      navigateView("frames")
+      return
+    }
+    const selectedPassage = story?.passages.find((p) => p.id === selectedId)
+    setPlayReq((r) => ({ from: selectedPassage?.name, nonce: r.nonce + 1 }))
+    setStoryStale(false)
+    navigateView("playtest")
+  }, [project, story, selectedId, navigateView])
+
+  const handleTopbarPlay = useCallback(() => {
+    if (project?.hasWebPreview) {
+      navigateView("frames")
+      return
+    }
+    startPlaytestFromSelected()
+  }, [project?.hasWebPreview, navigateView, startPlaytestFromSelected])
+
+  const resizeCleanupRef = useRef<(() => void) | null>(null)
+  useEffect(() => () => resizeCleanupRef.current?.(), [])
+
+  const startAgentResize = (e: ReactPointerEvent<HTMLDivElement>) => {
     e.preventDefault()
+    resizeCleanupRef.current?.()
     const startX = e.clientX
-    const startW = railWidth
-    setResizingRail(true)
+    const startW = ws.agentWidthPx
+    setResizingAgent(true)
     const onMove = (ev: PointerEvent) => {
-      const next = Math.max(RAIL_MIN_W, Math.min(RAIL_MAX_W, startW + (startX - ev.clientX)))
-      setRailWidth(next)
+      dispatch({ type: "SET_AGENT_WIDTH", widthPx: startW + (ev.clientX - startX) })
     }
-    const onUp = () => {
-      setResizingRail(false)
+    const stop = () => {
+      setResizingAgent(false)
       window.removeEventListener("pointermove", onMove)
-      window.removeEventListener("pointerup", onUp)
+      window.removeEventListener("pointerup", stop)
+      window.removeEventListener("pointercancel", stop)
+      resizeCleanupRef.current = null
     }
+    resizeCleanupRef.current = stop
     window.addEventListener("pointermove", onMove)
-    window.addEventListener("pointerup", onUp)
+    window.addEventListener("pointerup", stop)
+    window.addEventListener("pointercancel", stop)
   }
+
+  useEffect(() => {
+    if (!projectRoot) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey
+      if (mod && !e.altKey && e.key.toLowerCase() === "k") {
+        e.preventDefault()
+        dispatch({ type: "TOGGLE_COMMAND_PALETTE" })
+        return
+      }
+      if (mod && !e.altKey && e.key.toLowerCase() === "b") {
+        e.preventDefault()
+        toggleAgentCockpit()
+        return
+      }
+      if (mod && !e.altKey && !e.shiftKey && ["1", "2", "3", "4"].includes(e.key)) {
+        const preset = PRESET_SPECS[Number(e.key) - 1]
+        if (preset) {
+          e.preventDefault()
+          dispatch({ type: "SET_PRESET", preset: preset.id })
+          return
+        }
+      }
+      if (
+        e.key === "Escape" &&
+        ws.maximizedTile !== null &&
+        !ws.commandPaletteOpen &&
+        !settingsOpen &&
+        !newProjectOpen &&
+        !projectDrawerOpen &&
+        !isEditableElement(document.activeElement)
+      ) {
+        e.preventDefault()
+        dispatch({ type: "CLEAR_MAXIMIZE" })
+      }
+    }
+    window.addEventListener("keydown", onKeyDown)
+    return () => window.removeEventListener("keydown", onKeyDown)
+  }, [projectRoot, toggleAgentCockpit, ws.maximizedTile, ws.commandPaletteOpen, settingsOpen, newProjectOpen, projectDrawerOpen])
 
   const openBoard = board ?? project?.board ?? "main"
 
@@ -718,15 +818,146 @@ export function App() {
     return { activeContext: { stage: "agent" } as ActiveContext, activeContextLabel: "Agent" }
   }, [view, story, selectedId, frameFocus, project, openBoard])
 
+  const commandItems = useMemo<CommandItem[]>(() => {
+    const stageItems: CommandItem[] = [
+      {
+        id: "stage-story",
+        group: "Stages",
+        label: "Story",
+        detail: "Story Map & narrative graph",
+        keywords: "story map passages twee graph",
+        onSelect: () => navigateView("story-map"),
+      },
+      {
+        id: "stage-game",
+        group: "Stages",
+        label: "Game",
+        detail: project?.hasWebPreview ? "Live web preview & frames" : "Frames & capture diffs",
+        keywords: "game preview frames godot diff",
+        onSelect: () => navigateView("frames"),
+      },
+      {
+        id: "stage-assets",
+        group: "Stages",
+        label: "Assets",
+        detail: "Asset Studio sprites & audio",
+        keywords: "assets sprite sheet svg audio image",
+        onSelect: () => navigateView("assets"),
+      },
+      {
+        id: "stage-board",
+        group: "Stages",
+        label: "Board",
+        detail: `Storyboard canvas · ${openBoard}`,
+        keywords: "board canvas storyboard notes marks",
+        onSelect: () => navigateView("canvas"),
+      },
+    ]
+
+    const presetItems: CommandItem[] = PRESET_SPECS.map((spec) => ({
+      id: `preset-${spec.id}`,
+      group: "Workspace Presets",
+      label: spec.label,
+      detail: spec.description,
+      shortcut: spec.shortcut,
+      keywords: `preset layout workspace ${spec.id}`,
+      onSelect: () => handleSelectPreset(spec.id),
+    }))
+
+    const selectedPassage = story?.passages.find((p) => p.id === selectedId)
+    const actionItems: CommandItem[] = [
+      {
+        id: "action-toggle-agent",
+        group: "Actions",
+        label: "Toggle Agent",
+        detail: ws.agentOpen ? "Collapse Agent cockpit" : "Open Agent cockpit",
+        shortcut: "Ctrl+B",
+        keywords: "agent chat ai rail cockpit",
+        onSelect: toggleAgentCockpit,
+      },
+      {
+        id: "action-maximize-stage",
+        group: "Actions",
+        label: ws.maximizedTile === "stage" ? "Restore Stage" : "Maximize Stage",
+        detail: ws.maximizedTile === "stage" ? "Return to multi-tile layout" : "Expand primary stage full width",
+        keywords: "maximize restore fullscreen focus tile",
+        onSelect: () => dispatch({ type: "TOGGLE_MAXIMIZE", tile: "stage" }),
+      },
+      {
+        id: "action-project-drawer",
+        group: "Actions",
+        label: "Open Project Drawer",
+        detail: "Brief, voice, state schema, engine & checkpoints",
+        keywords: "project brief voice schema godot checkpoints",
+        onSelect: () => setProjectDrawerOpen(true),
+      },
+      {
+        id: "action-settings",
+        group: "Actions",
+        label: "Open Settings",
+        detail: "Agent backends, models & image generation keys",
+        keywords: "settings preferences api key claude gemini",
+        onSelect: () => setSettingsOpen(true),
+      },
+      {
+        id: "action-open-folder",
+        group: "Actions",
+        label: "Open Project Folder",
+        detail: "Switch to another River game folder",
+        keywords: "open folder switch project directory",
+        onSelect: handlePickProject,
+      },
+      {
+        id: "action-new-project",
+        group: "Actions",
+        label: "New Game Project",
+        detail: "Scaffold a new River game project",
+        keywords: "new create init scaffold project",
+        onSelect: () => setNewProjectOpen(true),
+      },
+      {
+        id: "action-playtest-selected",
+        group: "Actions",
+        label: selectedPassage ? `Playtest from ${selectedPassage.name}` : "Playtest from Selected",
+        detail: selectedPassage ? "Run interactive playtest at current passage" : "Run interactive story playtest",
+        keywords: "playtest play run test story",
+        onSelect: startPlaytestFromSelected,
+      },
+    ]
+
+    const passageItems: CommandItem[] = (story?.passages ?? []).map((p) => ({
+      id: `passage-${p.id}`,
+      group: "Passages",
+      label: p.name,
+      detail: p.tags.length > 0 ? p.tags.join(", ") : storyRel || undefined,
+      keywords: `passage jump node ${p.tags.join(" ")}`,
+      onSelect: () => openPassageInStoryMap(storyRel, p.id),
+    }))
+
+    return [...stageItems, ...presetItems, ...actionItems, ...passageItems]
+  }, [
+    project?.hasWebPreview,
+    openBoard,
+    story,
+    storyRel,
+    selectedId,
+    ws.agentOpen,
+    ws.maximizedTile,
+    navigateView,
+    handleSelectPreset,
+    toggleAgentCockpit,
+    handlePickProject,
+    startPlaytestFromSelected,
+    openPassageInStoryMap,
+  ])
+
   if (project === undefined || (project && !project.error && board === null)) return <div className="boot" />
   if (project === null || project.error) {
     return (
       <>
         <Welcome
           project={project}
-          onOpen={() => {
-            void window.river.pickProject().then(applyProject)
-          }}
+          onOpen={handlePickProject}
           onNewProject={() => setNewProjectOpen(true)}
         />
         {newProjectOpen && (
@@ -739,201 +970,297 @@ export function App() {
     )
   }
 
-  const showRail = agentRailOpen && view !== "agent"
-  const agentVisible = showRail || view === "agent"
+  const band = resolveViewportBand(bentoWidth)
+  const visible = resolveVisibleTiles(ws, band)
+  const agentVisible = visible.showAgent || ws.stage === "agent"
+  const hasLintErrors = Boolean(story && story.diagnostics.some((d) => d.severity === "error"))
 
-  const toggleAgentRail = () => {
-    if (view === "agent") {
-      navigateView(lastStageView === "agent" ? "story-map" : lastStageView)
-      setAgentRailOpen(true)
-    } else {
-      setAgentRailOpen((open) => !open)
+  const stageMeta: { title: string; subtitle?: string } = (() => {
+    switch (view) {
+      case "story-map":
+        return { title: "Story", subtitle: story?.title || storyRel || undefined }
+      case "paths":
+        return { title: "Paths", subtitle: story?.title || storyRel || undefined }
+      case "playtest":
+        return { title: "Playtest", subtitle: story?.title || storyRel || undefined }
+      case "frames":
+        return { title: "Game", subtitle: project.hasWebPreview ? "web-canvas" : project.engine }
+      case "assets":
+        return { title: "Assets", subtitle: "Asset Studio" }
+      case "canvas":
+        return { title: "Board", subtitle: openBoard }
+      case "agent":
+        return { title: "Agent", subtitle: activeContextLabel }
     }
-  }
+  })()
 
-  const toggleExpandAgent = () => {
-    if (view === "agent") {
-      navigateView(lastStageView === "agent" ? "story-map" : lastStageView)
-      setAgentRailOpen(true)
-    } else {
-      setView("agent")
-    }
-  }
-
-  const isStageActive = (id: ViewId) => {
-    if (id === "story-map") return view === "story-map" || view === "paths" || view === "playtest"
-    return view === id
-  }
+  const effectiveCompanionMode: CompanionMode = project.hasWebPreview ? companionMode : "playtest"
+  const companionIframeNonce = previewReloadNonce + companionPreviewReload
+  const agentSlotStyle: CSSProperties | undefined =
+    ws.maximizedTile === "agent"
+      ? undefined
+      : visible.agentAsDrawer
+        ? ({ "--agent-w": `${ws.agentWidthPx}px` } as CSSProperties)
+        : { width: ws.agentWidthPx }
 
   return (
-    <div className={cx("app", showRail && "has-agent-rail", resizingRail && "is-resizing-rail")}>
-      <nav className="sidebar">
-        <div className="brand">
-          <RiverMark />
-          <span>River</span>
-        </div>
-        <button className="project-btn" title={project.root} onClick={() => void window.river.pickProject().then(applyProject)}>
-          <span className="project-name">{project.name}</span>
-          <span className="project-root mono">{project.root.split(/[\\/]/).slice(-2).join("/")}</span>
-        </button>
-        <div className="project-quick-actions">
-          <button
-            type="button"
-            className="btn"
-            data-action="open-project-drawer"
-            onClick={() => setProjectDrawerOpen(true)}
-            title="Brief & Voice, State Schema, Godot Engine, and Checkpoints"
-          >
-            Project
-          </button>
-          <button
-            type="button"
-            className="btn"
-            data-action="new-project"
-            onClick={() => setNewProjectOpen(true)}
-            title="Create a new game project"
-          >
-            + New
-          </button>
-        </div>
+    <div className={cx("app-shell", resizingAgent && "is-resizing-agent")}>
+      <StudioTopBar
+        project={project}
+        preset={ws.preset}
+        agentVisible={agentVisible}
+        agentRunning={agent.running}
+        pendingApprovals={agent.pendingApprovals}
+        onPickProject={handlePickProject}
+        onOpenCommandPalette={() => dispatch({ type: "SET_COMMAND_PALETTE", open: true })}
+        onSelectPreset={handleSelectPreset}
+        onToggleAgent={toggleAgentCockpit}
+        onPlay={handleTopbarPlay}
+      />
 
-        <button
-          type="button"
-          className={cx("nav-item nav-agent-toggle", agentVisible && "is-on")}
-          data-action="toggle-agent-rail"
-          onClick={toggleAgentRail}
-          title={agentVisible ? "Collapse Agent Rail" : "Open Agent Rail"}
-        >
-          <svg viewBox="0 0 16 16" aria-hidden>
-            <path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z" />
-            <path d="M5.5 7h5" />
-          </svg>
-          <span>Agent</span>
-          {agent.pendingApprovals > 0 && !agentVisible ? (
-            <span
-              className="nav-badge"
-              data-pending-approvals={agent.pendingApprovals}
-              title={`${agent.pendingApprovals} pending approval${agent.pendingApprovals === 1 ? "" : "s"}`}
-            >
-              {agent.pendingApprovals}
-            </span>
-          ) : (
-            agent.running && <span className="nav-pulse" title="Agent working" />
-          )}
-        </button>
-
-        <div className="nav-group">
-          <span className="nav-group-label">Studio</span>
-          {NAV.map((n) => (
-            <button key={n.id} className={cx("nav-item", isStageActive(n.id) && "is-on")} onClick={() => navigateView(n.id)}>
-              {n.icon}
-              <span>{n.label}</span>
-              {n.id === "story-map" && story && story.diagnostics.some((d) => d.severity === "error") && <span className="nav-dot" title="Lint errors" />}
-            </button>
-          ))}
-        </div>
-
-        <div className="sidebar-foot">
-          <button className="nav-item" onClick={() => setSettingsOpen(true)}>
-            <svg viewBox="0 0 16 16" aria-hidden>
-              <circle cx="8" cy="8" r="2.2" />
-              <path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4" />
-            </svg>
-            <span>Settings</span>
-          </button>
-          <span className="engine-tag mono">engine · {project.engine}</span>
-        </div>
-      </nav>
-      <div className="main">
-        <ProjectViewHost
-          key={project.root}
-          project={project}
-          view={view}
-          storyRel={storyRel}
-          setStoryRel={setStoryRel}
-          story={story}
-          setStory={setStory}
-          storyError={storyError}
-          selectedId={selectedId}
-          setSelectedId={setSelectedId}
-          playReq={playReq}
-          playSnap={playSnap}
-          setPlaySnap={setPlaySnap}
-          playStartedNonce={playStartedNonce}
-          setPlayStartedNonce={setPlayStartedNonce}
-          storyStale={storyStale}
-          setStoryStale={setStoryStale}
-          previewReloadNonce={previewReloadNonce}
-          onAutoExported={() => setPreviewReloadNonce((n) => n + 1)}
-          onPlayFrom={(name) => {
-            setPlayReq((r) => ({ from: name, nonce: r.nonce + 1 }))
-            setStoryStale(false)
-            navigateView("playtest")
-          }}
-          onEditPassage={(passageId) => openPassageInStoryMap(storyRel, passageId)}
-          onOpenPassage={openPassageInStoryMap}
-          onOpenFrame={openFrameInFramesView}
-          onOpenAssets={() => navigateView("assets")}
-          onProjectUpdated={handleProjectUpdated}
-          onAskAgentPrompt={onAskAgentPrompt}
-          storyFocus={storyFocus}
-          frameFocus={frameFocus}
-          assetsFocus={assetsFocus}
-          agentPrefill={agentPrefill}
-          openBoard={openBoard}
-          setBoard={setBoard}
-          storyTick={storyTick}
-          canvasTheme={canvasTheme}
-          onCanvasTheme={chooseCanvasTheme}
-          framesTick={framesTick}
-          assetsTick={assetsTick}
-          onAgentIntent={onAgentIntent}
-          onOpenBoard={() => navigateView("canvas")}
-          imageStatus={imageStatus}
+      <div className="studio-frame">
+        <IconRail
+          stage={view}
+          agentVisible={agentVisible}
+          agentRunning={agent.running}
+          pendingApprovals={agent.pendingApprovals}
+          hasLintErrors={hasLintErrors}
+          onNavigate={navigateView}
+          onToggleAgent={toggleAgentCockpit}
+          onOpenProjectDrawer={() => setProjectDrawerOpen(true)}
+          onNewProject={() => setNewProjectOpen(true)}
           onOpenSettings={() => setSettingsOpen(true)}
-          agent={agent}
-          agentStatus={agentStatus}
-          setAgentStatus={setAgentStatus}
-          agentCtx={agentCtx}
-          setAgentCtx={setAgentCtx}
-          activeContext={activeContext}
-          activeContextLabel={activeContextLabel}
-          onToggleExpandAgent={toggleExpandAgent}
-          onWorktreeApplied={handleWorktreeApplied}
-          followAgent={followAgent}
-          onToggleFollowAgent={() => setFollowAgent((v) => !v)}
         />
+
+        <div className="bento-host" ref={setBentoHostEl}>
+          {visible.agentAsDrawer && (
+            <div
+              className="bento-drawer-backdrop"
+              aria-hidden
+              onClick={() => dispatch({ type: "SET_AGENT_OPEN", open: false })}
+            />
+          )}
+
+          <div className="bento-grid">
+            {visible.showAgent && (
+              <aside
+                className={cx(
+                  "bento-slot-agent",
+                  visible.agentAsDrawer && "is-drawer",
+                  ws.maximizedTile === "agent" && "is-maximized",
+                )}
+                style={agentSlotStyle}
+                aria-label="Agent cockpit"
+              >
+                <Tile
+                  tileId="agent"
+                  title="Agent"
+                  subtitle={activeContextLabel}
+                  maximized={ws.maximizedTile === "agent"}
+                  onToggleMaximize={() => dispatch({ type: "TOGGLE_MAXIMIZE", tile: "agent" })}
+                  actions={
+                    <button
+                      type="button"
+                      className="tile-max-btn"
+                      data-action="close-agent-rail"
+                      title="Collapse Agent Cockpit"
+                      aria-label="Collapse Agent Cockpit"
+                      onClick={() => dispatch({ type: "SET_AGENT_OPEN", open: false })}
+                    >
+                      ×
+                    </button>
+                  }
+                >
+                  <AgentView
+                    compact
+                    hideTileChrome
+                    active
+                    session={agent}
+                    status={agentStatus}
+                    onStatus={setAgentStatus}
+                    ctx={agentCtx}
+                    setCtx={setAgentCtx}
+                    storyRel={storyRel || undefined}
+                    activeContext={activeContext}
+                    followAgent={followAgent}
+                    onToggleFollowAgent={onToggleFollowAgent}
+                    activeContextLabel={activeContextLabel}
+                    prefill={agentPrefill}
+                    onSettings={() => setSettingsOpen(true)}
+                    onWorktreeApplied={handleWorktreeApplied}
+                  />
+                </Tile>
+              </aside>
+            )}
+
+            {visible.showAgent && !visible.agentAsDrawer && ws.maximizedTile !== "agent" && visible.showStage && (
+              <div
+                className="bento-splitter"
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize Agent Cockpit"
+                onPointerDown={startAgentResize}
+              />
+            )}
+
+            <main className={cx("bento-slot-stage", !visible.showStage && "is-tile-hidden")}>
+              <Tile
+                tileId="stage"
+                title={stageMeta.title}
+                subtitle={stageMeta.subtitle}
+                maximized={ws.maximizedTile === "stage"}
+                onToggleMaximize={() => dispatch({ type: "TOGGLE_MAXIMIZE", tile: "stage" })}
+              >
+                <ProjectViewHost
+                  key={project.root}
+                  project={project}
+                  view={view}
+                  storyRel={storyRel}
+                  setStoryRel={setStoryRel}
+                  story={story}
+                  setStory={setStory}
+                  storyError={storyError}
+                  selectedId={selectedId}
+                  setSelectedId={setSelectedId}
+                  playReq={playReq}
+                  playSnap={playSnap}
+                  setPlaySnap={setPlaySnap}
+                  playStartedNonce={playStartedNonce}
+                  setPlayStartedNonce={setPlayStartedNonce}
+                  storyStale={storyStale}
+                  setStoryStale={setStoryStale}
+                  previewReloadNonce={previewReloadNonce}
+                  onAutoExported={() => setPreviewReloadNonce((n) => n + 1)}
+                  onPlayFrom={(name) => {
+                    setPlayReq((r) => ({ from: name, nonce: r.nonce + 1 }))
+                    setStoryStale(false)
+                    navigateView("playtest")
+                  }}
+                  onEditPassage={(passageId) => openPassageInStoryMap(storyRel, passageId)}
+                  onOpenPassage={openPassageInStoryMap}
+                  onOpenFrame={openFrameInFramesView}
+                  onOpenAssets={() => navigateView("assets")}
+                  onProjectUpdated={handleProjectUpdated}
+                  onAskAgentPrompt={onAskAgentPrompt}
+                  storyFocus={storyFocus}
+                  frameFocus={frameFocus}
+                  assetsFocus={assetsFocus}
+                  agentPrefill={agentPrefill}
+                  openBoard={openBoard}
+                  setBoard={setBoard}
+                  storyTick={storyTick}
+                  canvasTheme={canvasTheme}
+                  onCanvasTheme={chooseCanvasTheme}
+                  framesTick={framesTick}
+                  assetsTick={assetsTick}
+                  onAgentIntent={onAgentIntent}
+                  onOpenBoard={() => navigateView("canvas")}
+                  imageStatus={imageStatus}
+                  onOpenSettings={() => setSettingsOpen(true)}
+                  agent={agent}
+                  agentStatus={agentStatus}
+                  setAgentStatus={setAgentStatus}
+                  agentCtx={agentCtx}
+                  setAgentCtx={setAgentCtx}
+                  activeContext={activeContext}
+                  activeContextLabel={activeContextLabel}
+                  onToggleExpandAgent={toggleExpandAgent}
+                  onWorktreeApplied={handleWorktreeApplied}
+                  followAgent={followAgent}
+                  onToggleFollowAgent={onToggleFollowAgent}
+                />
+              </Tile>
+            </main>
+
+            {visible.showCompanion && (
+              <aside
+                className={cx("bento-slot-companion", ws.maximizedTile === "companion" && "is-maximized")}
+                aria-label="Live companion"
+              >
+                <Tile
+                  tileId="companion"
+                  title={effectiveCompanionMode === "preview" ? "Preview" : "Playtest"}
+                  subtitle={effectiveCompanionMode === "preview" ? project.engine : story?.title || undefined}
+                  headerCenter={
+                    project.hasWebPreview ? (
+                      <SegmentedControl
+                        options={COMPANION_MODE_OPTIONS}
+                        value={effectiveCompanionMode}
+                        onChange={setCompanionMode}
+                        size="sm"
+                        ariaLabel="Companion mode"
+                      />
+                    ) : undefined
+                  }
+                  actions={
+                    effectiveCompanionMode === "preview" && project.hasWebPreview ? (
+                      <button
+                        type="button"
+                        className="tile-max-btn"
+                        data-action="companion-reload-preview"
+                        title="Reload live preview"
+                        aria-label="Reload live preview"
+                        onClick={() => setCompanionPreviewReload((n) => n + 1)}
+                      >
+                        ↻
+                      </button>
+                    ) : undefined
+                  }
+                  maximized={ws.maximizedTile === "companion"}
+                  onToggleMaximize={() => dispatch({ type: "TOGGLE_MAXIMIZE", tile: "companion" })}
+                >
+                  <div className="companion-preview">
+                    {effectiveCompanionMode === "preview" && project.hasWebPreview ? (
+                      <div className="game-preview-wrap">
+                        <iframe
+                          key={companionIframeNonce}
+                          className="game-preview-frame"
+                          title={`${project.name} companion preview`}
+                          sandbox="allow-scripts allow-same-origin allow-pointer-lock allow-forms"
+                          src={`river-file://project/index.html?r=${companionIframeNonce}`}
+                        />
+                      </div>
+                    ) : project.stories.length > 0 ? (
+                      <PlaytestView
+                        active={visible.showCompanion && !isSmoke}
+                        stories={project.stories}
+                        storyRel={storyRel}
+                        onStory={setStoryRel}
+                        story={story}
+                        snap={playSnap}
+                        setSnap={handleSetPlaySnap}
+                        startReq={playReq}
+                        startedNonce={playStartedNonce}
+                        setStartedNonce={setPlayStartedNonce}
+                        storyStale={storyStale && playSnap !== null}
+                        onEditPassage={(passageId) => openPassageInStoryMap(storyRel, passageId)}
+                      />
+                    ) : (
+                      <div className="companion-empty">
+                        <div className="companion-empty-title">Game Frame Ready</div>
+                        <div className="companion-empty-meta mono">
+                          engine · {project.engine} · {project.shots.length} shot{project.shots.length === 1 ? "" : "s"}
+                        </div>
+                        <button type="button" className="btn" onClick={() => navigateView("frames")}>
+                          Open Game Stage
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </Tile>
+              </aside>
+            )}
+          </div>
+        </div>
       </div>
-      {showRail && (
-        <aside className="agent-rail" style={{ width: railWidth }} aria-label="Agent rail">
-          <div
-            className="agent-resizer"
-            role="separator"
-            aria-orientation="vertical"
-            aria-label="Resize Agent Rail"
-            onPointerDown={startRailResize}
-          />
-          <AgentView
-            compact
-            active
-            session={agent}
-            status={agentStatus}
-            onStatus={setAgentStatus}
-            ctx={agentCtx}
-            setCtx={setAgentCtx}
-            storyRel={storyRel || undefined}
-            activeContext={activeContext}
-            followAgent={followAgent}
-            onToggleFollowAgent={onToggleFollowAgent}
-            activeContextLabel={activeContextLabel}
-            prefill={agentPrefill}
-            onSettings={() => setSettingsOpen(true)}
-            onToggleExpand={toggleExpandAgent}
-            onCloseRail={() => setAgentRailOpen(false)}
-            onWorktreeApplied={handleWorktreeApplied}
-          />
-        </aside>
-      )}
+
+      <CommandPalette
+        open={ws.commandPaletteOpen}
+        items={commandItems}
+        onClose={() => dispatch({ type: "SET_COMMAND_PALETTE", open: false })}
+        placeholder="Search passages, views, presets, actions..."
+      />
+
       {settingsOpen && (
         <SettingsDialog
           status={agentStatus}
